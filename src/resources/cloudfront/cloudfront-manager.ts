@@ -8,6 +8,8 @@ import {
   CreateOriginAccessControlCommand,
   ListOriginAccessControlsCommand,
   CreateDistributionCommand,
+  GetDistributionConfigCommand,
+  UpdateDistributionCommand,
   DistributionSummary,
   Distribution,
   InvalidationSummary,
@@ -208,6 +210,69 @@ export class CloudFrontManager {
       return res.Distribution;
     } catch (error) {
       throw classifyAwsError(error, `Create CloudFront distribution for ${options.bucketName}`);
+    }
+  }
+
+  public async updateS3SpaDistribution(options: {
+    distributionId: string;
+    aliases?: string[];
+    acmCertificateArnUsEast1?: string;
+    spaRoutingFallback?: boolean;
+    comment?: string;
+  }): Promise<Distribution> {
+    try {
+      const cfgRes = await this.cf.send(new GetDistributionConfigCommand({ Id: options.distributionId }));
+      const current = cfgRes.DistributionConfig;
+      const eTag = cfgRes.ETag;
+      if (!current || !eTag) {
+        throw new Error(`Unable to load DistributionConfig and ETag for ${options.distributionId}.`);
+      }
+
+      const hasAliases = Boolean(options.aliases && options.aliases.length > 0);
+      const useCustomCert = hasAliases && Boolean(options.acmCertificateArnUsEast1);
+
+      const nextConfig = {
+        ...current,
+        Comment: options.comment ?? current.Comment,
+        Aliases: useCustomCert
+          ? { Quantity: options.aliases!.length, Items: options.aliases }
+          : { Quantity: 0 },
+        ViewerCertificate: useCustomCert
+          ? {
+              ACMCertificateArn: options.acmCertificateArnUsEast1,
+              SSLSupportMethod: 'sni-only' as const,
+              MinimumProtocolVersion: 'TLSv1.2_2021' as const,
+            }
+          : {
+              CloudFrontDefaultCertificate: true,
+            },
+        CustomErrorResponses:
+          options.spaRoutingFallback === undefined
+            ? current.CustomErrorResponses
+            : options.spaRoutingFallback
+              ? {
+                  Quantity: 2,
+                  Items: [
+                    { ErrorCode: 403, ResponsePagePath: '/index.html', ResponseCode: '200', ErrorCachingMinTTL: 10 },
+                    { ErrorCode: 404, ResponsePagePath: '/index.html', ResponseCode: '200', ErrorCachingMinTTL: 10 },
+                  ],
+                }
+              : { Quantity: 0 },
+      };
+
+      const res = await this.cf.send(
+        new UpdateDistributionCommand({
+          Id: options.distributionId,
+          IfMatch: eTag,
+          DistributionConfig: nextConfig,
+        }),
+      );
+      if (!res.Distribution) {
+        throw new Error(`UpdateDistribution did not return Distribution for ${options.distributionId}.`);
+      }
+      return res.Distribution;
+    } catch (error) {
+      throw classifyAwsError(error, `Update CloudFront distribution ${options.distributionId}`);
     }
   }
 }

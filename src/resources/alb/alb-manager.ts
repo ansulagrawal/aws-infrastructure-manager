@@ -12,6 +12,7 @@ import {
   ModifyListenerCommand,
   DeleteListenerCommand,
   CreateRuleCommand,
+  ModifyRuleCommand,
   DeleteRuleCommand,
   LoadBalancer,
   Listener,
@@ -386,6 +387,52 @@ export class AlbManager {
       return rule;
     } catch (error) {
       throw classifyAwsError(error, 'Create weighted Blue/Green ALB listener rule');
+    }
+  }
+
+  public async modifyWeightedForwardListenerRule(options: {
+    ruleArn: string;
+    hostHeaders?: string[];
+    pathPatterns?: string[];
+    blueTargetGroupArn: string;
+    greenTargetGroupArn: string;
+    blueWeight?: number;
+    greenWeight?: number;
+  }): Promise<Rule> {
+    try {
+      const conditions: RuleCondition[] = [];
+      if (options.hostHeaders && options.hostHeaders.length > 0) {
+        conditions.push({ Field: 'host-header', Values: options.hostHeaders });
+      }
+      if (options.pathPatterns && options.pathPatterns.length > 0) {
+        conditions.push({ Field: 'path-pattern', Values: options.pathPatterns });
+      }
+      if (conditions.length === 0) {
+        throw new ValidationError('At least one host-header or path-pattern condition is required.');
+      }
+
+      const res = await this.elbv2.send(
+        new ModifyRuleCommand({
+          RuleArn: options.ruleArn,
+          Conditions: conditions,
+          Actions: [
+            {
+              Type: 'forward',
+              ForwardConfig: {
+                TargetGroups: [
+                  { TargetGroupArn: options.blueTargetGroupArn, Weight: options.blueWeight ?? 100 },
+                  { TargetGroupArn: options.greenTargetGroupArn, Weight: options.greenWeight ?? 0 },
+                ],
+              },
+            },
+          ],
+        }),
+      );
+      const rule = res.Rules?.[0];
+      if (!rule) throw new Error('ModifyRule returned empty rule.');
+      return rule;
+    } catch (error) {
+      throw classifyAwsError(error, `Modify ALB listener rule ${options.ruleArn}`);
     }
   }
 

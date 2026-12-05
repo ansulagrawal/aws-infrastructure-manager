@@ -18,6 +18,7 @@ import { ensureGitHubOidcProvider } from '../bluegreen-ec2/bluegreen-ec2-orchest
 import { parseGitHubRepoInput } from '../../integrations/github-client.js';
 import { ValidationError, classifyAwsError } from '../../utils/errors.js';
 import { MANAGED_SID_PREFIX } from '../../permissions/policy-generator.js';
+import { StepTracker } from '../../core/step-tracker.js';
 
 export type FrontendCertificateMode = 'none' | 'existing-us-east-1' | 'request-us-east-1';
 
@@ -229,204 +230,426 @@ export async function createGitHubFrontendDeployRole(options: {
   }
 }
 
+export const REACT_FRONTEND_PROVISION_STEPS = [
+  'Create / Reuse Private S3 Bucket',
+  'Configure Optional us-east-1 ACM Certificate',
+  'Create / Reuse CloudFront Distribution with OAC',
+  'Merge S3 Bucket Policy for CloudFront OAC',
+  'Map Optional Custom Domain DNS Record',
+  'Create GitHub OIDC Deploy Role & Save Manifest',
+];
+
+async function runTracked<T>(
+  tracker: StepTracker | undefined,
+  stepName: string,
+  fn: () => Promise<T>,
+  describeResult?: (result: T) => string | undefined,
+): Promise<T> {
+  return tracker ? tracker.runStep(stepName, fn, describeResult) : fn();
+}
+
 export class ReactFrontendOrchestrator {
   constructor(
     private readonly clients: AwsClientFactory,
     private readonly configManager: ConfigManager,
   ) {}
 
-  public async provision(config: ReactFrontendTemplateConfig): Promise<ProvisionedReactFrontendResult> {
+  public async updateDistributionDomainAndCert(
+    config: {
+      appName?: string;
+      region: string;
+      accountId: string;
+      distributionId: string;
+      s3BucketName?: string;
+      spaRoutingFallback: boolean;
+      domain: {
+        enabled: boolean;
+        hostname?: string;
+        certificateMode: FrontendCertificateMode;
+        existingAcmCertArn?: string;
+        route53HostedZoneId?: string;
+      };
+    },
+    tracker?: StepTracker,
+  ): Promise<{
+    distributionId: string;
+    cloudFrontDomainName: string;
+    domainName?: string;
+    acmCertificateArn?: string;
+    acmValidationRecords?: ProvisionedReactFrontendResult['acmValidationRecords'];
+    dnsStatus: string;
+  }> {
+    const cfMgr = new CloudFrontManager(this.clients.cloudFront());
+    const acmUsEast1 = new AcmManager(this.clients.acm('us-east-1'), 'us-east-1');
+    const r53Mgr = new Route53Manager(this.clients.route53());
+    const s3Mgr = new S3Manager((r) => this.clients.s3(r));
+
+    const certOut = await runTracked(
+      tracker,
+      'Resolve / Validate or Request us-east-1 ACM Certificate',
+      async () => {
+        let certArn: string | undefined;
+        let valRecs: ProvisionedReactFrontendResult['acmValidationRecords'];
+        if (config.domain.enabled && config.domain.hostname) {
+          if (config.domain.certificateMode === 'existing-us-east-1') {
+            if (!config.domain.existingAcmCertArn) {
+              throw new ValidationError('Select an existing us-east-1 ACM certificate or switch Certificate Mode.');
+            }
+            const detail = await acmUsEast1.describeCertificate(config.domain.existingAcmCertArn);
+            acmUsEast1.validateCertificateForAlb(detail, 'us-east-1');
+            certArn = config.domain.existingAcmCertArn;
+          } else if (config.domain.certificateMode === 'request-us-east-1') {
+            const req = await acmUsEast1.requestCertificate({
+              domainName: config.domain.hostname,
+              tags: config.appName ? { Application: config.appName } : undefined,
+            });
+            certArn = req.certificateArn;
+            valRecs = req.validationRecords;
+            if (config.domain.route53HostedZoneId) {
+              const zones = await r53Mgr.listHostedZones();
+              const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
+              if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
+                for (const rec of req.validationRecords) {
+                  await r53Mgr.upsertStandardRecord({
+                    hostedZoneId: zone.Id,
+                    hostedZoneName: zone.Name,
+                    recordName: rec.recordName,
+                    recordType: 'CNAME',
+                    values: [rec.recordValue],
+                  });
+                }
+              }
+            }
+          }
+        }
+        return { certArn, valRecs };
+      },
+      (r) => (r.certArn ? `ACM=${r.certArn}` : 'Default *.cloudfront.net certificate'),
+    );
+
+    const canAttachCustomCert =
+      Boolean(config.domain.enabled && config.domain.hostname && certOut.certArn) &&
+      config.domain.certificateMode === 'existing-us-east-1';
+
+    const dist = await runTracked(
+      tracker,
+      'Update CloudFront Distribution Domain, Certificate & SPA Config',
+      () =>
+        cfMgr.updateS3SpaDistribution({
+          distributionId: config.distributionId,
+          aliases: canAttachCustomCert ? [config.domain.hostname!] : undefined,
+          acmCertificateArnUsEast1: canAttachCustomCert ? certOut.certArn : undefined,
+          spaRoutingFallback: config.spaRoutingFallback,
+        }),
+      (d) => `Dist=${d.Id ?? config.distributionId}, domain=${d.DomainName ?? ''}`,
+    );
+
+    const cloudFrontDomainName = dist.DomainName ?? '';
+    const dnsStatus = await runTracked(
+      tracker,
+      'Update Bucket OAC Policy & Custom Domain DNS',
+      async () => {
+        if (config.s3BucketName) {
+          const distArn = `arn:aws:cloudfront::${config.accountId}:distribution/${config.distributionId}`;
+          await s3Mgr.mergeAndPutBucketPolicy(
+            config.s3BucketName,
+            {
+              Version: '2012-10-17',
+              Statement: [
+                {
+                  Sid: `${MANAGED_SID_PREFIX}AllowCloudFrontOAC_${config.distributionId}`,
+                  Effect: 'Allow',
+                  Principal: { Service: 'cloudfront.amazonaws.com' },
+                  Action: ['s3:GetObject'],
+                  Resource: `arn:aws:s3:::${config.s3BucketName}/*`,
+                  Condition: { StringEquals: { 'AWS:SourceArn': distArn } },
+                },
+              ],
+            },
+            `${MANAGED_SID_PREFIX}AllowCloudFrontOAC`,
+          );
+        }
+
+        let status = `CloudFront URL: https://${cloudFrontDomainName}`;
+        if (config.domain.enabled && config.domain.hostname && cloudFrontDomainName) {
+          if (config.domain.route53HostedZoneId) {
+            const zones = await r53Mgr.listHostedZones();
+            const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
+            if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
+              await r53Mgr.upsertAlbAliasRecord({
+                hostedZoneId: zone.Id,
+                hostedZoneName: zone.Name,
+                domainName: config.domain.hostname,
+                albDnsName: cloudFrontDomainName,
+                albCanonicalHostedZoneId: CLOUDFRONT_ALIAS_HOSTED_ZONE_ID,
+                includeIpv6AAAA: true,
+              });
+              status = `Route 53 Alias A/AAAA mapped: ${config.domain.hostname} -> ${cloudFrontDomainName}`;
+            }
+          } else {
+            status = `External DNS: point ${config.domain.hostname} CNAME -> ${cloudFrontDomainName}`;
+          }
+          if (config.domain.certificateMode === 'request-us-east-1' && certOut.certArn) {
+            status += ` (us-east-1 ACM cert requested: ${certOut.certArn}; once ISSUED, re-run Update Distribution with Existing ACM mode)`;
+          }
+        }
+        return status;
+      },
+      (s) => s,
+    );
+
+    tracker?.completeJob(`Updated CloudFront distribution ${config.distributionId}`);
+    return {
+      distributionId: dist.Id ?? config.distributionId,
+      cloudFrontDomainName,
+      domainName: config.domain.enabled ? config.domain.hostname : undefined,
+      acmCertificateArn: certOut.certArn,
+      acmValidationRecords: certOut.valRecs,
+      dnsStatus,
+    };
+  }
+
+  public async provision(
+    config: ReactFrontendTemplateConfig,
+    tracker?: StepTracker,
+  ): Promise<ProvisionedReactFrontendResult> {
     const s3Mgr = new S3Manager((r) => this.clients.s3(r));
     const cfMgr = new CloudFrontManager(this.clients.cloudFront());
     const acmUsEast1 = new AcmManager(this.clients.acm('us-east-1'), 'us-east-1');
     const r53Mgr = new Route53Manager(this.clients.route53());
 
     // 1. Private S3 bucket (secure defaults: BlockPublicAccess=true, BucketOwnerEnforced)
-    if (!config.s3.useExisting) {
-      await s3Mgr.createBucket({
-        bucketName: config.s3.bucketName,
-        region: config.region,
-        environment: config.environment,
-        versioning: config.s3.versioning,
-        encryption: 'AES256',
-        blockPublicAccess: true,
-        objectOwnership: 'BucketOwnerEnforced',
-        tags: { Application: config.appName, Type: 'react-frontend' },
-      });
-    }
-    const bucketRegion = await s3Mgr.getBucketRegion(config.s3.bucketName).catch(() => config.region);
+    const bucketRegion = await runTracked(
+      tracker,
+      REACT_FRONTEND_PROVISION_STEPS[0]!,
+      async () => {
+        if (!config.s3.useExisting) {
+          await s3Mgr.createBucket({
+            bucketName: config.s3.bucketName,
+            region: config.region,
+            environment: config.environment,
+            versioning: config.s3.versioning,
+            encryption: 'AES256',
+            blockPublicAccess: true,
+            objectOwnership: 'BucketOwnerEnforced',
+            tags: { Application: config.appName, Type: 'react-frontend' },
+          });
+        }
+        return s3Mgr.getBucketRegion(config.s3.bucketName).catch(() => config.region);
+      },
+      (reg) => `${config.s3.bucketName} (${reg})`,
+    );
 
     // 2. Optional ACM Certificate in us-east-1 (CloudFront requirement)
-    let acmCertificateArn: string | undefined;
-    let acmValidationRecords: ProvisionedReactFrontendResult['acmValidationRecords'];
+    const { acmCertificateArn, acmValidationRecords } = await runTracked(
+      tracker,
+      REACT_FRONTEND_PROVISION_STEPS[1]!,
+      async () => {
+        let certArn: string | undefined;
+        let valRecs: ProvisionedReactFrontendResult['acmValidationRecords'];
 
-    if (config.domain.enabled && config.domain.hostname) {
-      if (config.domain.certificateMode === 'existing-us-east-1') {
-        if (!config.domain.existingAcmCertArn) {
-          throw new ValidationError('Select an existing us-east-1 ACM certificate or choose No Certificate / Request New.');
-        }
-        const detail = await acmUsEast1.describeCertificate(config.domain.existingAcmCertArn);
-        acmUsEast1.validateCertificateForAlb(detail, 'us-east-1');
-        acmCertificateArn = config.domain.existingAcmCertArn;
-      } else if (config.domain.certificateMode === 'request-us-east-1') {
-        const req = await acmUsEast1.requestCertificate({
-          domainName: config.domain.hostname,
-          tags: { Application: config.appName },
-        });
-        acmCertificateArn = req.certificateArn;
-        acmValidationRecords = req.validationRecords;
+        if (config.domain.enabled && config.domain.hostname) {
+          if (config.domain.certificateMode === 'existing-us-east-1') {
+            if (!config.domain.existingAcmCertArn) {
+              throw new ValidationError('Select an existing us-east-1 ACM certificate or choose No Certificate / Request New.');
+            }
+            const detail = await acmUsEast1.describeCertificate(config.domain.existingAcmCertArn);
+            acmUsEast1.validateCertificateForAlb(detail, 'us-east-1');
+            certArn = config.domain.existingAcmCertArn;
+          } else if (config.domain.certificateMode === 'request-us-east-1') {
+            const req = await acmUsEast1.requestCertificate({
+              domainName: config.domain.hostname,
+              tags: { Application: config.appName },
+            });
+            certArn = req.certificateArn;
+            valRecs = req.validationRecords;
 
-        if (config.domain.route53HostedZoneId) {
-          const zones = await r53Mgr.listHostedZones();
-          const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
-          if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
-            for (const rec of req.validationRecords) {
-              await r53Mgr.upsertStandardRecord({
-                hostedZoneId: zone.Id,
-                hostedZoneName: zone.Name,
-                recordName: rec.recordName,
-                recordType: 'CNAME',
-                values: [rec.recordValue],
-              });
+            if (config.domain.route53HostedZoneId) {
+              const zones = await r53Mgr.listHostedZones();
+              const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
+              if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
+                for (const rec of req.validationRecords) {
+                  await r53Mgr.upsertStandardRecord({
+                    hostedZoneId: zone.Id,
+                    hostedZoneName: zone.Name,
+                    recordName: rec.recordName,
+                    recordType: 'CNAME',
+                    values: [rec.recordValue],
+                  });
+                }
+              }
             }
           }
         }
-      }
-    }
+        return { acmCertificateArn: certArn, acmValidationRecords: valRecs };
+      },
+      (r) =>
+        r.acmCertificateArn
+          ? `ACM=${r.acmCertificateArn} (${config.domain.certificateMode})`
+          : 'Default CloudFront cert (no custom ACM)',
+    );
 
     // 3. CloudFront Distribution (with S3 Origin Access Control)
-    let distributionId = config.cloudFront.existingDistributionId ?? '';
-    let cloudFrontDomainName = '';
+    const { distributionId, cloudFrontDomainName } = await runTracked(
+      tracker,
+      REACT_FRONTEND_PROVISION_STEPS[2]!,
+      async () => {
+        if (config.cloudFront.existingDistributionId) {
+          const dist = await cfMgr.inspectDistribution(config.cloudFront.existingDistributionId);
+          return {
+            distributionId: config.cloudFront.existingDistributionId,
+            cloudFrontDomainName: dist.DomainName ?? '',
+          };
+        }
+        const oacId = await cfMgr.ensureS3OriginAccessControl(`${config.s3.bucketName}-oac`);
+        const canAttachAliasNow =
+          Boolean(config.domain.enabled && config.domain.hostname && acmCertificateArn) &&
+          config.domain.certificateMode === 'existing-us-east-1';
 
-    if (distributionId) {
-      const dist = await cfMgr.inspectDistribution(distributionId);
-      cloudFrontDomainName = dist.DomainName ?? '';
-    } else {
-      const oacId = await cfMgr.ensureS3OriginAccessControl(`${config.s3.bucketName}-oac`);
+        const dist = await cfMgr.createS3SpaDistribution({
+          callerReference: `${config.appName}-${Date.now()}`,
+          comment: `React frontend for ${config.appName} (${config.environment})`,
+          bucketName: config.s3.bucketName,
+          bucketRegion,
+          originAccessControlId: oacId,
+          aliases: canAttachAliasNow ? [config.domain.hostname!] : undefined,
+          acmCertificateArnUsEast1: canAttachCustomCertFallback(canAttachAliasNow, acmCertificateArn),
+          spaRoutingFallback: config.cloudFront.spaRoutingFallback,
+        });
 
-      // Note: CloudFront only allows attaching Aliases when an ISSUED us-east-1 ACM cert is attached.
-      // If certificateMode === 'none' or 'request-us-east-1' (still PENDING_VALIDATION), create with CloudFrontDefaultCertificate
-      // so creation succeeds immediately without failing on pending DNS validation!
-      const canAttachAliasNow =
-        Boolean(config.domain.enabled && config.domain.hostname && acmCertificateArn) &&
-        config.domain.certificateMode === 'existing-us-east-1';
-
-      const dist = await cfMgr.createS3SpaDistribution({
-        callerReference: `${config.appName}-${Date.now()}`,
-        comment: `React frontend for ${config.appName} (${config.environment})`,
-        bucketName: config.s3.bucketName,
-        bucketRegion,
-        originAccessControlId: oacId,
-        aliases: canAttachAliasNow ? [config.domain.hostname!] : undefined,
-        acmCertificateArnUsEast1: canAttachAliasNow ? acmCertificateArn : undefined,
-        spaRoutingFallback: config.cloudFront.spaRoutingFallback,
-      });
-
-      distributionId = dist.Id ?? '';
-      cloudFrontDomainName = dist.DomainName ?? '';
-    }
+        return {
+          distributionId: dist.Id ?? '',
+          cloudFrontDomainName: dist.DomainName ?? '',
+        };
+      },
+      (r) => `${r.distributionId} (${r.cloudFrontDomainName})`,
+    );
 
     // 4. Merge S3 Bucket Policy granting CloudFront OAC read access (preserving unrelated statements)
-    if (distributionId) {
-      const distArn = `arn:aws:cloudfront::${config.accountId}:distribution/${distributionId}`;
-      await s3Mgr.mergeAndPutBucketPolicy(
-        config.s3.bucketName,
-        {
-          Version: '2012-10-17',
-          Statement: [
-            {
-              Sid: `${MANAGED_SID_PREFIX}AllowCloudFrontOAC_${distributionId}`,
-              Effect: 'Allow',
-              Principal: { Service: 'cloudfront.amazonaws.com' },
-              Action: ['s3:GetObject'],
-              Resource: `arn:aws:s3:::${config.s3.bucketName}/*`,
-              Condition: {
-                StringEquals: {
-                  'AWS:SourceArn': distArn,
+    await runTracked(
+      tracker,
+      REACT_FRONTEND_PROVISION_STEPS[3]!,
+      async () => {
+        if (!distributionId) return 'Skipped (no distributionId)';
+        const distArn = `arn:aws:cloudfront::${config.accountId}:distribution/${distributionId}`;
+        await s3Mgr.mergeAndPutBucketPolicy(
+          config.s3.bucketName,
+          {
+            Version: '2012-10-17',
+            Statement: [
+              {
+                Sid: `${MANAGED_SID_PREFIX}AllowCloudFrontOAC_${distributionId}`,
+                Effect: 'Allow',
+                Principal: { Service: 'cloudfront.amazonaws.com' },
+                Action: ['s3:GetObject'],
+                Resource: `arn:aws:s3:::${config.s3.bucketName}/*`,
+                Condition: {
+                  StringEquals: {
+                    'AWS:SourceArn': distArn,
+                  },
                 },
               },
-            },
-          ],
-        },
-        `${MANAGED_SID_PREFIX}AllowCloudFrontOAC`,
-      );
-    }
+            ],
+          },
+          `${MANAGED_SID_PREFIX}AllowCloudFrontOAC`,
+        );
+        return `Merged OAC policy for ${distributionId}`;
+      },
+      (s) => s,
+    );
 
     // 5. Optional Domain Mapping (Route 53 Alias or External DNS Guidance)
-    let dnsStatus = `CloudFront default URL: https://${cloudFrontDomainName}`;
-    if (config.domain.enabled && config.domain.hostname && cloudFrontDomainName) {
-      if (config.domain.route53HostedZoneId) {
-        const zones = await r53Mgr.listHostedZones();
-        const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
-        if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
-          await r53Mgr.upsertAlbAliasRecord({
-            hostedZoneId: zone.Id,
-            hostedZoneName: zone.Name,
-            domainName: config.domain.hostname,
-            albDnsName: cloudFrontDomainName,
-            albCanonicalHostedZoneId: CLOUDFRONT_ALIAS_HOSTED_ZONE_ID,
-            includeIpv6AAAA: true,
-          });
-          dnsStatus = `Route 53 Alias A/AAAA mapped: ${config.domain.hostname} -> ${cloudFrontDomainName}`;
+    const dnsStatus = await runTracked(
+      tracker,
+      REACT_FRONTEND_PROVISION_STEPS[4]!,
+      async () => {
+        let status = `CloudFront default URL: https://${cloudFrontDomainName}`;
+        if (config.domain.enabled && config.domain.hostname && cloudFrontDomainName) {
+          if (config.domain.route53HostedZoneId) {
+            const zones = await r53Mgr.listHostedZones();
+            const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
+            if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
+              await r53Mgr.upsertAlbAliasRecord({
+                hostedZoneId: zone.Id,
+                hostedZoneName: zone.Name,
+                domainName: config.domain.hostname,
+                albDnsName: cloudFrontDomainName,
+                albCanonicalHostedZoneId: CLOUDFRONT_ALIAS_HOSTED_ZONE_ID,
+                includeIpv6AAAA: true,
+              });
+              status = `Route 53 Alias A/AAAA mapped: ${config.domain.hostname} -> ${cloudFrontDomainName}`;
+            }
+          } else {
+            status = `External DNS: point ${config.domain.hostname} CNAME -> ${cloudFrontDomainName}`;
+          }
+          if (config.domain.certificateMode === 'none') {
+            status += ' (No ACM certificate attached: CloudFront uses default *.cloudfront.net TLS; attach a us-east-1 ACM cert before serving custom HTTPS CNAME traffic)';
+          } else if (config.domain.certificateMode === 'request-us-east-1') {
+            status += ` (us-east-1 ACM cert requested: ${acmCertificateArn}; once ISSUED, add "${config.domain.hostname}" as an Alternate Domain Name on CloudFront)`;
+          }
         }
-      } else {
-        dnsStatus = `External DNS: point ${config.domain.hostname} CNAME -> ${cloudFrontDomainName}`;
-      }
-      if (config.domain.certificateMode === 'none') {
-        dnsStatus += ' (No ACM certificate attached: CloudFront uses default *.cloudfront.net TLS; attach a us-east-1 ACM cert before serving custom HTTPS CNAME traffic)';
-      } else if (config.domain.certificateMode === 'request-us-east-1') {
-        dnsStatus += ` (us-east-1 ACM cert requested: ${acmCertificateArn}; once ISSUED, add "${config.domain.hostname}" as an Alternate Domain Name on CloudFront)`;
-      }
-    }
+        return status;
+      },
+      (s) => s,
+    );
 
-    // 6. GitHub OIDC IAM Role (AWS_ROLE_ARN)
+    // 6. GitHub OIDC IAM Role & Local DeploymentManifest
     const parsedRepo = parseGitHubRepoInput(config.github.repoUrlOrSlug);
-    let awsRoleArn = config.github.existingAwsRoleArn ?? '';
-    if (config.github.createOidcRole || !awsRoleArn) {
-      const roleName = `${config.appName}-${config.environment}-github-fe-role`.slice(0, 64);
-      awsRoleArn = await createGitHubFrontendDeployRole({
-        iam: this.clients.iam(),
-        accountId: config.accountId,
-        roleName,
-        owner: parsedRepo.owner,
-        repo: parsedRepo.repo,
-        bucketName: config.s3.bucketName,
-        distributionId,
-      });
-    }
+    const awsRoleArn = await runTracked(
+      tracker,
+      REACT_FRONTEND_PROVISION_STEPS[5]!,
+      async () => {
+        let roleArn = config.github.existingAwsRoleArn ?? '';
+        if (config.github.createOidcRole || !roleArn) {
+          const roleName = `${config.appName}-${config.environment}-github-fe-role`.slice(0, 64);
+          roleArn = await createGitHubFrontendDeployRole({
+            iam: this.clients.iam(),
+            accountId: config.accountId,
+            roleName,
+            owner: parsedRepo.owner,
+            repo: parsedRepo.repo,
+            bucketName: config.s3.bucketName,
+            distributionId,
+          });
+        }
 
-    // 7. Persist local DeploymentManifest
-    const now = new Date().toISOString();
-    this.configManager.saveDeployment({
-      version: '1.0',
-      deploymentId: randomUUID(),
-      applicationName: config.appName,
-      environment: config.environment,
-      accountId: config.accountId,
-      region: config.region,
-      orchestrationMode: 'direct-sdk',
-      status: 'deployed',
-      createdAt: now,
-      updatedAt: now,
-      resources: [
-        { id: config.s3.bucketName, arn: `arn:aws:s3:::${config.s3.bucketName}`, type: 's3', ownership: config.s3.useExisting ? 'reused-external' : 'application-managed', shared: false, region: bucketRegion },
-        ...(acmCertificateArn
-          ? [{ id: acmCertificateArn, arn: acmCertificateArn, type: 'acm-certificate' as const, ownership: 'application-managed' as const, shared: false, region: 'us-east-1' }]
-          : []),
-      ],
-      endpoints: {
-        s3BucketName: config.s3.bucketName,
-        domainUrl: config.domain.enabled && config.domain.hostname
-          ? `https://${config.domain.hostname}`
-          : `https://${cloudFrontDomainName}`,
+        const now = new Date().toISOString();
+        this.configManager.saveDeployment({
+          version: '1.0',
+          deploymentId: randomUUID(),
+          applicationName: config.appName,
+          environment: config.environment,
+          accountId: config.accountId,
+          region: config.region,
+          orchestrationMode: 'direct-sdk',
+          status: 'deployed',
+          createdAt: now,
+          updatedAt: now,
+          resources: [
+            { id: config.s3.bucketName, arn: `arn:aws:s3:::${config.s3.bucketName}`, type: 's3', ownership: config.s3.useExisting ? 'reused-external' : 'application-managed', shared: false, region: bucketRegion },
+            ...(acmCertificateArn
+              ? [{ id: acmCertificateArn, arn: acmCertificateArn, type: 'acm-certificate' as const, ownership: 'application-managed' as const, shared: false, region: 'us-east-1' }]
+              : []),
+          ],
+          endpoints: {
+            s3BucketName: config.s3.bucketName,
+            domainUrl: config.domain.enabled && config.domain.hostname
+              ? `https://${config.domain.hostname}`
+              : `https://${cloudFrontDomainName}`,
+          },
+          tags: {
+            Application: config.appName,
+            Environment: config.environment,
+            Template: config.templateId,
+            CloudFrontDistributionId: distributionId,
+          },
+        });
+        return roleArn;
       },
-      tags: {
-        Application: config.appName,
-        Environment: config.environment,
-        Template: config.templateId,
-        CloudFrontDistributionId: distributionId,
-      },
-    });
+      (arn) => `Role=${arn}`,
+    );
+
+    tracker?.completeJob(`Provisioned React frontend ${config.appName}`);
 
     return {
       appName: config.appName,
@@ -452,4 +675,8 @@ export class ReactFrontendOrchestrator {
       },
     };
   }
+}
+
+function canAttachCustomCertFallback(enabled: boolean, certArn?: string): string | undefined {
+  return enabled ? certArn : undefined;
 }
