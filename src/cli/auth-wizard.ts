@@ -1,12 +1,12 @@
 import * as p from '@clack/prompts';
 import chalk from 'chalk';
 import ora from 'ora';
-import { AwsSession, ActiveSessionState } from '../core/aws-session.js';
-import { ConfigManager } from '../config/config-manager.js';
-import { promptConfirm, promptPassword, promptSelect, promptText } from './prompts.js';
-import { showError, showInfo, showKeyValue, showSuccess, showWarning } from './display.js';
-import { awsAccountIdSchema, awsRegionSchema } from '../utils/validation.js';
+import type { ConfigManager } from '../config/config-manager.js';
+import type { ActiveSessionState, AwsSession } from '../core/aws-session.js';
 import { CancelledError } from '../utils/errors.js';
+import { awsAccountIdSchema, awsRegionSchema } from '../utils/validation.js';
+import { showError, showInfo, showKeyValue, showSuccess, showWarning } from './display.js';
+import { promptConfirm, promptPassword, promptSelect, promptText } from './prompts.js';
 
 export async function runAuthenticationWizard(
   session: AwsSession,
@@ -55,7 +55,10 @@ export async function runAuthenticationWizard(
     const mode = await promptSelect({
       message: 'Select AWS authentication method:',
       options: choices,
-      initialValue: settings.defaultProfile && discoveredProfiles.length > 0 ? 'named-profile' : 'default-chain',
+      initialValue:
+        settings.defaultProfile && discoveredProfiles.length > 0
+          ? 'named-profile'
+          : 'default-chain',
     });
 
     if (mode === 'sso-help') {
@@ -64,7 +67,7 @@ export async function runAuthenticationWizard(
     }
 
     try {
-      let resolution;
+      let resolution: ReturnType<typeof session.credentialsManager.createDefaultProvider>;
       let targetRegion = settings.defaultRegion;
 
       if (mode === 'default-chain') {
@@ -77,7 +80,7 @@ export async function runAuthenticationWizard(
             label: prof.name,
             hint: prof.isSso
               ? `SSO (${prof.ssoAccountId ?? 'account?'} / ${prof.ssoRoleName ?? 'role?'})`
-              : prof.region ?? (prof.hasCredentialsSection ? 'credentials file' : 'config file'),
+              : (prof.region ?? (prof.hasCredentialsSection ? 'credentials file' : 'config file')),
           })),
           initialValue: settings.defaultProfile,
         });
@@ -191,7 +194,10 @@ export async function runAuthenticationWizard(
   }
 }
 
-export async function selectActiveRegionWizard(session: AwsSession, configManager: ConfigManager): Promise<string> {
+export async function selectActiveRegionWizard(
+  session: AwsSession,
+  configManager: ConfigManager,
+): Promise<string> {
   const active = session.requireActive();
   const spinner = ora('Discovering available AWS regions...').start();
   const regions = await session.regionManager.listAvailableRegions(active.credentials);

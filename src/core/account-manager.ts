@@ -1,6 +1,6 @@
-import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts';
+import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import type { AwsCredentialIdentityProvider } from '@smithy/types';
-import { CredentialError, SafetyViolationError, classifyAwsError } from '../utils/errors.js';
+import { CredentialError, classifyAwsError, SafetyViolationError } from '../utils/errors.js';
 
 export interface VerifiedAwsIdentity {
   accountId: string;
@@ -20,7 +20,9 @@ export class AccountManager {
     try {
       const response = await client.send(new GetCallerIdentityCommand({}));
       if (!response.Account || !response.Arn || !response.UserId) {
-        throw new CredentialError('STS GetCallerIdentity returned an incomplete identity response.');
+        throw new CredentialError(
+          'STS GetCallerIdentity returned an incomplete identity response.',
+        );
       }
       return {
         accountId: response.Account,

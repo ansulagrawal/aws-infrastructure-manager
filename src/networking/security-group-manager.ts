@@ -1,16 +1,16 @@
 import {
-  EC2Client,
-  DescribeSecurityGroupsCommand,
+  AuthorizeSecurityGroupEgressCommand,
+  AuthorizeSecurityGroupIngressCommand,
   CreateSecurityGroupCommand,
   DeleteSecurityGroupCommand,
-  AuthorizeSecurityGroupIngressCommand,
-  RevokeSecurityGroupIngressCommand,
-  AuthorizeSecurityGroupEgressCommand,
+  DescribeSecurityGroupsCommand,
+  type EC2Client,
+  type IpPermission,
   RevokeSecurityGroupEgressCommand,
-  IpPermission,
-  SecurityGroup,
+  RevokeSecurityGroupIngressCommand,
+  type SecurityGroup,
 } from '@aws-sdk/client-ec2';
-import { SafetyViolationError, classifyAwsError } from '../utils/errors.js';
+import { classifyAwsError, SafetyViolationError } from '../utils/errors.js';
 import { toAwsTags } from '../utils/format.js';
 
 export type SecurityGroupPreset = 'alb' | 'ecs-app' | 'ec2-app' | 'rds';
@@ -25,7 +25,10 @@ export interface SecurityGroupRuleSpec {
   description?: string;
 }
 
-export function isOverlyBroadRule(rule: SecurityGroupRuleSpec): { risky: boolean; reason?: string } {
+export function isOverlyBroadRule(rule: SecurityGroupRuleSpec): {
+  risky: boolean;
+  reason?: string;
+} {
   const cidrs = [...(rule.cidrBlocks ?? []), ...(rule.ipv6CidrBlocks ?? [])];
   const hasAnyPublic = cidrs.some((c) => c === '0.0.0.0/0' || c === '::/0');
   if (!hasAnyPublic) return { risky: false };
@@ -34,13 +37,23 @@ export function isOverlyBroadRule(rule: SecurityGroupRuleSpec): { risky: boolean
   const to = rule.toPort ?? -1;
 
   if (rule.protocol === '-1') {
-    return { risky: true, reason: 'Allows ALL protocols and ALL ports from the entire internet (0.0.0.0/0).' };
+    return {
+      risky: true,
+      reason: 'Allows ALL protocols and ALL ports from the entire internet (0.0.0.0/0).',
+    };
   }
   if (from <= 22 && to >= 22) {
-    return { risky: true, reason: 'Opens SSH (port 22) to the entire internet. Prefer SSM Session Manager or your specific /32 IP.' };
+    return {
+      risky: true,
+      reason:
+        'Opens SSH (port 22) to the entire internet. Prefer SSM Session Manager or your specific /32 IP.',
+    };
   }
   if (from <= 3389 && to >= 3389) {
-    return { risky: true, reason: 'Opens RDP (port 3389) to the entire internet. Restrict to your /32 IP or VPN.' };
+    return {
+      risky: true,
+      reason: 'Opens RDP (port 3389) to the entire internet. Restrict to your /32 IP or VPN.',
+    };
   }
   if ([5432, 3306, 1433, 27017, 6379].some((p) => from <= p && to >= p)) {
     return { risky: true, reason: `Opens database port (${from}-${to}) to the entire internet!` };
@@ -62,10 +75,24 @@ export function buildPresetSecurityGroupRules(options: {
       return {
         description: 'ALB Security Group allowing HTTP/HTTPS from approved public sources',
         ingress: [
-          { protocol: 'tcp', fromPort: 80, toPort: 80, cidrBlocks: publicCidrs, description: 'HTTP' },
-          { protocol: 'tcp', fromPort: 443, toPort: 443, cidrBlocks: publicCidrs, description: 'HTTPS' },
+          {
+            protocol: 'tcp',
+            fromPort: 80,
+            toPort: 80,
+            cidrBlocks: publicCidrs,
+            description: 'HTTP',
+          },
+          {
+            protocol: 'tcp',
+            fromPort: 443,
+            toPort: 443,
+            cidrBlocks: publicCidrs,
+            description: 'HTTPS',
+          },
         ],
-        egress: [{ protocol: '-1', cidrBlocks: ['0.0.0.0/0'], description: 'Allow outbound to targets' }],
+        egress: [
+          { protocol: '-1', cidrBlocks: ['0.0.0.0/0'], description: 'Allow outbound to targets' },
+        ],
       };
 
     case 'ecs-app':
@@ -82,7 +109,9 @@ export function buildPresetSecurityGroupRules(options: {
               },
             ]
           : [],
-        egress: [{ protocol: '-1', cidrBlocks: ['0.0.0.0/0'], description: 'Outbound HTTPS/DB/AWS APIs' }],
+        egress: [
+          { protocol: '-1', cidrBlocks: ['0.0.0.0/0'], description: 'Outbound HTTPS/DB/AWS APIs' },
+        ],
       };
 
     case 'ec2-app':
@@ -99,7 +128,9 @@ export function buildPresetSecurityGroupRules(options: {
               },
             ]
           : [],
-        egress: [{ protocol: '-1', cidrBlocks: ['0.0.0.0/0'], description: 'Outbound SSM/updates/DB' }],
+        egress: [
+          { protocol: '-1', cidrBlocks: ['0.0.0.0/0'], description: 'Outbound SSM/updates/DB' },
+        ],
       };
 
     case 'rds':
@@ -214,7 +245,8 @@ export class SecurityGroupManager {
       if (options.egressRules && options.egressRules.length > 0) {
         // Default SG already has 0.0.0.0/0 egress; only add extra custom egress rules if not identical
         const nonDefaultEgress = options.egressRules.filter(
-          (r) => !(r.protocol === '-1' && r.cidrBlocks?.length === 1 && r.cidrBlocks[0] === '0.0.0.0/0'),
+          (r) =>
+            !(r.protocol === '-1' && r.cidrBlocks?.length === 1 && r.cidrBlocks[0] === '0.0.0.0/0'),
         );
         if (nonDefaultEgress.length > 0) {
           await this.ec2.send(

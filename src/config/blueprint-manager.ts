@@ -1,10 +1,10 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
-import { ConfigManager, BlueprintCategory } from './config-manager.js';
-import { ApplicationBlueprint, applicationBlueprintSchema } from './schemas/index.js';
-import { parseWithSchema, redactSensitiveData } from '../utils/validation.js';
 import { AwsInfraError } from '../utils/errors.js';
+import { parseWithSchema, redactSensitiveData } from '../utils/validation.js';
+import type { BlueprintCategory, ConfigManager } from './config-manager.js';
+import { type ApplicationBlueprint, applicationBlueprintSchema } from './schemas/index.js';
 
 export class BlueprintManager {
   constructor(private readonly configManager: ConfigManager) {}
@@ -51,7 +51,10 @@ export class BlueprintManager {
     return this.saveApplicationBlueprint(targetName, cloned);
   }
 
-  public importApplicationBlueprint(sourceFilePath: string, name?: string): { name: string; path: string } {
+  public importApplicationBlueprint(
+    sourceFilePath: string,
+    name?: string,
+  ): { name: string; path: string } {
     if (!existsSync(sourceFilePath)) {
       throw new AwsInfraError(`Blueprint source file not found: ${sourceFilePath}`, 'CONFIG_ERROR');
     }

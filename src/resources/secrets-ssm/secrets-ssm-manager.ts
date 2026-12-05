@@ -1,19 +1,19 @@
 import {
-  SecretsManagerClient,
-  ListSecretsCommand,
   CreateSecretCommand,
-  PutSecretValueCommand,
-  GetSecretValueCommand,
   DeleteSecretCommand,
-  SecretListEntry,
+  GetSecretValueCommand,
+  ListSecretsCommand,
+  PutSecretValueCommand,
+  type SecretListEntry,
+  type SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
 import {
-  SSMClient,
+  DeleteParameterCommand,
   DescribeParametersCommand,
   GetParameterCommand,
+  type ParameterMetadata,
   PutParameterCommand,
-  DeleteParameterCommand,
-  ParameterMetadata,
+  type SSMClient,
 } from '@aws-sdk/client-ssm';
 import { classifyAwsError } from '../../utils/errors.js';
 import { toAwsTags } from '../../utils/format.js';
@@ -132,7 +132,10 @@ export class SecretsAndSsmManager {
     }
   }
 
-  public async getParameterValue(name: string, withDecryption = false): Promise<{ value: string; type: string }> {
+  public async getParameterValue(
+    name: string,
+    withDecryption = false,
+  ): Promise<{ value: string; type: string }> {
     try {
       const res = await this.ssm.send(
         new GetParameterCommand({ Name: name, WithDecryption: withDecryption }),

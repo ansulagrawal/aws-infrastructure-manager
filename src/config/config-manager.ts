@@ -1,29 +1,29 @@
 import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  writeFileSync,
   chmodSync,
   copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, basename } from 'node:path';
+import { basename, join } from 'node:path';
 import YAML from 'yaml';
+import { AwsInfraError } from '../utils/errors.js';
+import { parseWithSchema, redactSensitiveData } from '../utils/validation.js';
 import {
-  AppSettings,
-  DefaultsConfig,
-  DeploymentManifest,
-  OperationRecord,
-  SharedResourceEntry,
+  type AppSettings,
+  type DefaultsConfig,
+  type DeploymentManifest,
   defaultsConfigSchema,
   deploymentManifestSchema,
+  type OperationRecord,
   operationRecordSchema,
+  type SharedResourceEntry,
   settingsSchema,
   sharedResourceEntrySchema,
 } from './schemas/index.js';
-import { parseWithSchema, redactSensitiveData } from '../utils/validation.js';
-import { AwsInfraError } from '../utils/errors.js';
 
 export type BlueprintCategory = 'applications' | 'ec2' | 'rds' | 's3';
 
@@ -184,7 +184,9 @@ export class ConfigManager {
 
   public listSharedResources(): SharedResourceEntry[] {
     this.ensureInitialized();
-    const raw = this.readYamlSafe<{ sharedResources?: unknown[] }>(this.getPaths().sharedResourcesFile);
+    const raw = this.readYamlSafe<{ sharedResources?: unknown[] }>(
+      this.getPaths().sharedResourcesFile,
+    );
     const items = raw?.sharedResources ?? [];
     return items.map((item) => parseWithSchema(sharedResourceEntrySchema, item, 'shared-resource'));
   }
@@ -208,10 +210,19 @@ export class ConfigManager {
     this.writeYamlSafe(this.getPaths().sharedResourcesFile, { sharedResources: existing });
   }
 
-  public removeSharedDependent(resourceId: string, accountId: string, region: string, dependentId: string): void {
+  public removeSharedDependent(
+    resourceId: string,
+    accountId: string,
+    region: string,
+    dependentId: string,
+  ): void {
     const existing = this.listSharedResources();
     const updated = existing.map((item) => {
-      if (item.resourceId === resourceId && item.accountId === accountId && item.region === region) {
+      if (
+        item.resourceId === resourceId &&
+        item.accountId === accountId &&
+        item.region === region
+      ) {
         return {
           ...item,
           dependents: item.dependents.filter((d) => d !== dependentId),

@@ -1,19 +1,19 @@
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
-import { EcsManager, FARGATE_CPU_MEMORY_MATRIX, validateFargateCpuMemory } from './ecs-manager.js';
-import { VpcManager } from '../../networking/vpc-manager.js';
-import { SubnetManager } from '../../networking/subnet-manager.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import { connectRdsToEcsWizard } from '../../deployments/database-stack/database-stack-wizard.js';
 import { SecurityGroupManager } from '../../networking/security-group-manager.js';
-import { TargetGroupManager } from '../target-groups/target-group-manager.js';
+import { SubnetManager } from '../../networking/subnet-manager.js';
+import { VpcManager } from '../../networking/vpc-manager.js';
 import { IamDiscovery } from '../../permissions/iam-discovery.js';
-import { IamManager } from '../iam/iam-manager.js';
 import { ECS_TASK_EXECUTION_MANAGED_POLICY } from '../../permissions/permission-presets.js';
+import { CloudWatchLogsManager } from '../cloudwatch/logs-manager.js';
+import { IamManager } from '../iam/iam-manager.js';
 import { selectExistingVpc } from '../networking/networking-wizard.js';
 import { selectExistingSg } from '../security-groups/sg-wizard.js';
-import { connectRdsToEcsWizard } from '../../deployments/database-stack/database-stack-wizard.js';
-import { CloudWatchLogsManager } from '../cloudwatch/logs-manager.js';
+import { TargetGroupManager } from '../target-groups/target-group-manager.js';
+import { EcsManager, FARGATE_CPU_MEMORY_MATRIX, validateFargateCpuMemory } from './ecs-manager.js';
 
 export async function runEcsWizard(ctx: AppContext): Promise<void> {
   const ecsMgr = new EcsManager(
@@ -27,10 +27,16 @@ export async function runEcsWizard(ctx: AppContext): Promise<void> {
       message: 'Amazon ECS (Fargate) Management:',
       options: [
         { value: 'list-clusters', label: 'Discover ECS Clusters & Services' },
-        { value: 'debug-tasks', label: 'Inspect Running & Stopped Tasks (Exit Reasons / Logs / Stop)' },
+        {
+          value: 'debug-tasks',
+          label: 'Inspect Running & Stopped Tasks (Exit Reasons / Logs / Stop)',
+        },
         { value: 'create-cluster', label: 'Create ECS Cluster' },
         { value: 'create-service', label: 'Register Task Definition & Create Fargate Service' },
-        { value: 'update-service', label: 'Update ECS Service (Image / CPU-Mem / Desired Count / Rollback)' },
+        {
+          value: 'update-service',
+          label: 'Update ECS Service (Image / CPU-Mem / Desired Count / Rollback)',
+        },
         { value: 'connect-rds', label: 'Connect RDS Database (SG + Secrets Manager)' },
         { value: 'autoscaling', label: 'Configure Service Auto Scaling (CPU / Memory)' },
         { value: 'delete-service', label: 'Delete ECS Service (DESTRUCTIVE)' },
@@ -47,17 +53,15 @@ export async function runEcsWizard(ctx: AppContext): Promise<void> {
       showTable(
         'ECS Clusters',
         ['Name', 'Status', 'Active Services', 'Running Tasks'],
-        clusters.map((c) => [
-          c.clusterName,
-          c.status,
-          c.activeServicesCount,
-          c.runningTasksCount,
-        ]),
+        clusters.map((c) => [c.clusterName, c.status, c.activeServicesCount, c.runningTasksCount]),
       );
       if (clusters.length > 0 && (await promptConfirm('Inspect services in a cluster?', true))) {
         const clusterName = await promptSelect({
           message: 'Select cluster:',
-          options: clusters.map((c) => ({ value: c.clusterName ?? '', label: c.clusterName ?? '' })),
+          options: clusters.map((c) => ({
+            value: c.clusterName ?? '',
+            label: c.clusterName ?? '',
+          })),
         });
         const services = await ecsMgr.listServices(clusterName);
         showTable(
@@ -82,7 +86,10 @@ export async function runEcsWizard(ctx: AppContext): Promise<void> {
     }
 
     if (action === 'create-cluster') {
-      const name = await promptText({ message: 'ECS Cluster name:', defaultValue: 'production-cluster' });
+      const name = await promptText({
+        message: 'ECS Cluster name:',
+        defaultValue: 'production-cluster',
+      });
       const insights = await promptConfirm('Enable CloudWatch Container Insights?', true);
       const cluster = await ctx.executor.execute({
         operation: 'CreateEcsCluster',
@@ -120,9 +127,15 @@ export async function runEcsWizard(ctx: AppContext): Promise<void> {
         message: 'Select ECS Service:',
         options: services.map((s) => ({ value: s.serviceName ?? '', label: s.serviceName ?? '' })),
       });
-      const minCapacity = Number(await promptText({ message: 'Minimum task count:', defaultValue: '1' }));
-      const maxCapacity = Number(await promptText({ message: 'Maximum task count:', defaultValue: '4' }));
-      const cpuTarget = Number(await promptText({ message: 'Target CPU utilization %:', defaultValue: '70' }));
+      const minCapacity = Number(
+        await promptText({ message: 'Minimum task count:', defaultValue: '1' }),
+      );
+      const maxCapacity = Number(
+        await promptText({ message: 'Maximum task count:', defaultValue: '4' }),
+      );
+      const cpuTarget = Number(
+        await promptText({ message: 'Target CPU utilization %:', defaultValue: '70' }),
+      );
 
       await ctx.executor.execute({
         operation: 'ConfigureEcsAutoScaling',
@@ -137,7 +150,9 @@ export async function runEcsWizard(ctx: AppContext): Promise<void> {
             cpuTargetPercent: cpuTarget,
           }),
       });
-      showSuccess(`Auto scaling configured (${minCapacity}-${maxCapacity} tasks @ ${cpuTarget}% CPU).`);
+      showSuccess(
+        `Auto scaling configured (${minCapacity}-${maxCapacity} tasks @ ${cpuTarget}% CPU).`,
+      );
       continue;
     }
 
@@ -192,13 +207,21 @@ async function createEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
   const iamMgr = new IamManager(ctx.clients.iam());
 
   const clusterName = await selectClusterName(ecsMgr);
-  const serviceName = await promptText({ message: 'Service / App name:', defaultValue: 'app-service' });
-  const containerName = await promptText({ message: 'Primary container name:', defaultValue: serviceName });
+  const serviceName = await promptText({
+    message: 'Service / App name:',
+    defaultValue: 'app-service',
+  });
+  const containerName = await promptText({
+    message: 'Primary container name:',
+    defaultValue: serviceName,
+  });
   const imageUri = await promptText({
     message: 'Container image URI (ECR URI:tag or external image):',
     placeholder: '123456789012.dkr.ecr.us-east-1.amazonaws.com/app:latest',
   });
-  const containerPort = Number(await promptText({ message: 'Container port:', defaultValue: '3000' }));
+  const containerPort = Number(
+    await promptText({ message: 'Container port:', defaultValue: '3000' }),
+  );
 
   const cpu = Number(
     await promptSelect({
@@ -220,7 +243,9 @@ async function createEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
   );
   validateFargateCpuMemory(cpu, memoryMb);
 
-  const desiredCount = Number(await promptText({ message: 'Desired task count:', defaultValue: '2' }));
+  const desiredCount = Number(
+    await promptText({ message: 'Desired task count:', defaultValue: '2' }),
+  );
   const arch = await promptSelect<'X86_64' | 'ARM64'>({
     message: 'CPU architecture:',
     options: [
@@ -260,7 +285,10 @@ async function createEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
 
   const sgId = await selectExistingSg(sgMgr, vpcId);
 
-  const attachTg = await promptConfirm('Attach to an ALB Target Group (must be targetType=ip)?', false);
+  const attachTg = await promptConfirm(
+    'Attach to an ALB Target Group (must be targetType=ip)?',
+    false,
+  );
   let targetGroupArn: string | undefined;
   if (attachTg) {
     const tgs = await tgMgr.listTargetGroups();
@@ -268,7 +296,10 @@ async function createEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
     if (ipTgs.length > 0) {
       targetGroupArn = await promptSelect({
         message: 'Select IP Target Group:',
-        options: ipTgs.map((t) => ({ value: t.TargetGroupArn ?? '', label: t.TargetGroupName ?? '' })),
+        options: ipTgs.map((t) => ({
+          value: t.TargetGroupArn ?? '',
+          label: t.TargetGroupName ?? '',
+        })),
       });
     } else {
       showWarning('No IP target groups found for Fargate.');
@@ -347,7 +378,10 @@ async function updateEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
     message: 'Update operation:',
     options: [
       { value: 'scale', label: 'Change Desired Task Count' },
-      { value: 'new-image', label: 'Deploy New Container Image Tag (Registers New Task Def Revision)' },
+      {
+        value: 'new-image',
+        label: 'Deploy New Container Image Tag (Registers New Task Def Revision)',
+      },
       { value: 'rollback', label: 'Rollback to Previous Task Definition Revision' },
       { value: 'force', label: 'Force New Deployment (Rolling Restart)' },
     ],
@@ -355,7 +389,10 @@ async function updateEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
 
   if (updateType === 'scale') {
     const desiredCount = Number(
-      await promptText({ message: 'New desired task count:', defaultValue: String(currentSvc.desiredCount ?? 1) }),
+      await promptText({
+        message: 'New desired task count:',
+        defaultValue: String(currentSvc.desiredCount ?? 1),
+      }),
     );
     await ctx.executor.execute({
       operation: 'ScaleEcsService',
@@ -393,7 +430,8 @@ async function updateEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
           logGroupName:
             primary.logConfiguration?.options?.['awslogs-group'] ?? `/ecs/${serviceName}`,
           logRegion:
-            primary.logConfiguration?.options?.['awslogs-region'] ?? ctx.session.requireActive().region,
+            primary.logConfiguration?.options?.['awslogs-region'] ??
+            ctx.session.requireActive().region,
           containers: currTd.containerDefinitions!.map((c, idx) => ({
             name: c.name!,
             image: idx === 0 ? newImage : c.image!,
@@ -405,9 +443,7 @@ async function updateEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
             environment: Object.fromEntries(
               (c.environment ?? []).map((e) => [e.name!, e.value ?? '']),
             ),
-            secrets: Object.fromEntries(
-              (c.secrets ?? []).map((s) => [s.name!, s.valueFrom ?? '']),
-            ),
+            secrets: Object.fromEntries((c.secrets ?? []).map((s) => [s.name!, s.valueFrom ?? ''])),
           })),
         }),
     });
@@ -499,7 +535,9 @@ async function debugEcsTasksFlow(ctx: AppContext, ecsMgr: EcsManager): Promise<v
     message: 'Task action:',
     options: [
       { value: 'logs', label: `Query CloudWatch logs (/ecs/${serviceName})` },
-      ...(running.length > 0 ? [{ value: 'stop', label: 'Stop a running task (triggers ECS replacement)' }] : []),
+      ...(running.length > 0
+        ? [{ value: 'stop', label: 'Stop a running task (triggers ECS replacement)' }]
+        : []),
       { value: 'back', label: 'Back' },
     ],
   });
@@ -509,15 +547,21 @@ async function debugEcsTasksFlow(ctx: AppContext, ecsMgr: EcsManager): Promise<v
     const svc = services.find((s) => s.serviceName === serviceName);
     const td = svc?.taskDefinition ? await ecsMgr.describeTaskDefinition(svc.taskDefinition) : null;
     const logGroup =
-      td?.containerDefinitions?.[0]?.logConfiguration?.options?.['awslogs-group'] ?? `/ecs/${serviceName}`;
+      td?.containerDefinitions?.[0]?.logConfiguration?.options?.['awslogs-group'] ??
+      `/ecs/${serviceName}`;
     const events = await logsMgr.queryLogs({ logGroupName: logGroup, minutesBack: 30, limit: 50 });
     for (const ev of events) {
-      console.log(`${ev.timestamp ? new Date(ev.timestamp).toISOString().slice(11, 23) : ''} ${ev.message?.trimEnd()}`);
+      console.log(
+        `${ev.timestamp ? new Date(ev.timestamp).toISOString().slice(11, 23) : ''} ${ev.message?.trimEnd()}`,
+      );
     }
   } else if (next === 'stop' && running.length > 0) {
     const taskArn = await promptSelect({
       message: 'Select task to stop:',
-      options: running.map((t) => ({ value: t.taskArn ?? '', label: t.taskArn?.split('/').pop() ?? '' })),
+      options: running.map((t) => ({
+        value: t.taskArn ?? '',
+        label: t.taskArn?.split('/').pop() ?? '',
+      })),
     });
     if (await promptConfirm(`Stop task ${taskArn.split('/').pop()}?`, false)) {
       await ctx.executor.execute({

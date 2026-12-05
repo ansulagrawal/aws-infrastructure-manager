@@ -1,15 +1,15 @@
 import {
-  ACMClient,
-  ListCertificatesCommand,
-  DescribeCertificateCommand,
-  RequestCertificateCommand,
+  type ACMClient,
+  type CertificateDetail,
+  type CertificateSummary,
   DeleteCertificateCommand,
-  CertificateDetail,
-  CertificateSummary,
+  DescribeCertificateCommand,
+  ListCertificatesCommand,
+  RequestCertificateCommand,
 } from '@aws-sdk/client-acm';
-import { ValidationError, classifyAwsError } from '../../utils/errors.js';
-import { toAwsTags } from '../../utils/format.js';
 import { pollWithBackoff } from '../../core/execution-engine.js';
+import { classifyAwsError, ValidationError } from '../../utils/errors.js';
+import { toAwsTags } from '../../utils/format.js';
 
 export interface DnsValidationRecord {
   domainName: string;
@@ -36,7 +36,9 @@ export class AcmManager {
 
   public async describeCertificate(certificateArn: string): Promise<CertificateDetail> {
     try {
-      const res = await this.acm.send(new DescribeCertificateCommand({ CertificateArn: certificateArn }));
+      const res = await this.acm.send(
+        new DescribeCertificateCommand({ CertificateArn: certificateArn }),
+      );
       if (!res.Certificate) {
         throw new Error(`Certificate ${certificateArn} not found.`);
       }
@@ -137,7 +139,11 @@ export class AcmManager {
       onProgress: options?.onProgress,
       check: async () => {
         const d = await this.describeCertificate(certificateArn);
-        if (d.Status === 'FAILED' || d.Status === 'REVOKED' || d.Status === 'VALIDATION_TIMED_OUT') {
+        if (
+          d.Status === 'FAILED' ||
+          d.Status === 'REVOKED' ||
+          d.Status === 'VALIDATION_TIMED_OUT'
+        ) {
           return {
             done: false,
             failed: true,

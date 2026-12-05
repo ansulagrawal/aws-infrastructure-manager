@@ -1,7 +1,7 @@
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showSuccess, showTable } from '../../cli/display.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import { SqsSnsManager } from './sqs-sns-manager.js';
 
 export async function runMessagingWizard(ctx: AppContext): Promise<void> {
@@ -18,7 +18,10 @@ export async function runMessagingWizard(ctx: AppContext): Promise<void> {
         { value: 'delete-sqs', label: 'Delete SQS Queue (DESTRUCTIVE)' },
         { value: 'list-sns', label: 'Discover SNS Topics & Subscriptions' },
         { value: 'create-sns', label: 'Create SNS Topic' },
-        { value: 'subscribe-sns', label: 'Subscribe Endpoint (SQS / Email / HTTPS / Lambda) to SNS' },
+        {
+          value: 'subscribe-sns',
+          label: 'Subscribe Endpoint (SQS / Email / HTTPS / Lambda) to SNS',
+        },
         { value: 'publish-sns', label: 'Publish Test Message to SNS Topic' },
         { value: 'delete-sns', label: 'Delete SNS Topic (DESTRUCTIVE)' },
         { value: 'back', label: 'Back' },
@@ -48,7 +51,10 @@ export async function runMessagingWizard(ctx: AppContext): Promise<void> {
     if (action === 'create-sqs') {
       const name = await promptText({ message: 'Queue name:' });
       const fifo = await promptConfirm('FIFO queue (exact-once ordering)?', false);
-      const dlq = await promptConfirm('Create & attach Dead-Letter Queue (DLQ) — recommended?', true);
+      const dlq = await promptConfirm(
+        'Create & attach Dead-Letter Queue (DLQ) — recommended?',
+        true,
+      );
       const res = await ctx.executor.execute({
         operation: 'CreateSqsQueue',
         resourceType: 'sqs',
@@ -86,7 +92,10 @@ export async function runMessagingWizard(ctx: AppContext): Promise<void> {
       if (queues.length === 0) continue;
       const qUrl = await promptSelect({
         message: 'Select queue to purge:',
-        options: queues.map((q) => ({ value: q.url, label: `${q.name} (~${q.messagesAvailable} msgs)` })),
+        options: queues.map((q) => ({
+          value: q.url,
+          label: `${q.name} (~${q.messagesAvailable} msgs)`,
+        })),
       });
       await ctx.safety.confirmDestructive({
         actionLabel: 'Purge SQS Queue',
@@ -137,7 +146,10 @@ export async function runMessagingWizard(ctx: AppContext): Promise<void> {
       if (topics.length > 0 && (await promptConfirm('Inspect subscriptions for a topic?', false))) {
         const topicArn = await promptSelect({
           message: 'Select SNS Topic:',
-          options: topics.map((t) => ({ value: t.TopicArn ?? '', label: t.TopicArn?.split(':').pop() ?? '' })),
+          options: topics.map((t) => ({
+            value: t.TopicArn ?? '',
+            label: t.TopicArn?.split(':').pop() ?? '',
+          })),
         });
         const subs = await mgr.listSubscriptions(topicArn);
         showTable(
@@ -166,7 +178,10 @@ export async function runMessagingWizard(ctx: AppContext): Promise<void> {
       if (topics.length === 0) continue;
       const topicArn = await promptSelect({
         message: 'Select SNS Topic:',
-        options: topics.map((t) => ({ value: t.TopicArn ?? '', label: t.TopicArn?.split(':').pop() ?? '' })),
+        options: topics.map((t) => ({
+          value: t.TopicArn ?? '',
+          label: t.TopicArn?.split(':').pop() ?? '',
+        })),
       });
       const protocol = await promptSelect<'sqs' | 'email' | 'https' | 'lambda'>({
         message: 'Subscription protocol:',
@@ -193,10 +208,19 @@ export async function runMessagingWizard(ctx: AppContext): Promise<void> {
       if (topics.length === 0) continue;
       const topicArn = await promptSelect({
         message: 'Select SNS Topic:',
-        options: topics.map((t) => ({ value: t.TopicArn ?? '', label: t.TopicArn?.split(':').pop() ?? '' })),
+        options: topics.map((t) => ({
+          value: t.TopicArn ?? '',
+          label: t.TopicArn?.split(':').pop() ?? '',
+        })),
       });
-      const subject = await promptText({ message: 'Subject (optional):', defaultValue: 'Test Notification' });
-      const message = await promptText({ message: 'Message body:', defaultValue: '{"status":"ok"}' });
+      const subject = await promptText({
+        message: 'Subject (optional):',
+        defaultValue: 'Test Notification',
+      });
+      const message = await promptText({
+        message: 'Message body:',
+        defaultValue: '{"status":"ok"}',
+      });
       const msgId = await ctx.executor.execute({
         operation: 'PublishSnsMessage',
         resourceType: 'sns',
@@ -212,7 +236,10 @@ export async function runMessagingWizard(ctx: AppContext): Promise<void> {
       if (topics.length === 0) continue;
       const topicArn = await promptSelect({
         message: 'Select SNS Topic to delete:',
-        options: topics.map((t) => ({ value: t.TopicArn ?? '', label: t.TopicArn?.split(':').pop() ?? '' })),
+        options: topics.map((t) => ({
+          value: t.TopicArn ?? '',
+          label: t.TopicArn?.split(':').pop() ?? '',
+        })),
       });
       await ctx.safety.confirmDestructive({
         actionLabel: 'Delete SNS Topic',

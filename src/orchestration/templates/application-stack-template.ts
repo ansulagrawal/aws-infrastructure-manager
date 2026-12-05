@@ -1,4 +1,4 @@
-import { ApplicationBlueprint } from '../../config/schemas/index.js';
+import type { ApplicationBlueprint } from '../../config/schemas/index.js';
 import { getDefaultPortForEngine } from '../../resources/rds/rds-manager.js';
 import { ValidationError } from '../../utils/errors.js';
 
@@ -82,7 +82,11 @@ export function generateApplicationStackTemplate(
         'Reusing an existing VPC with ECS Fargate requires at least 1 privateAppSubnetIds (or subnet) ID.',
       );
     }
-    if (blueprint.database?.enabled && !blueprint.database.useExisting && privateDbSubnetRefs.length < 2) {
+    if (
+      blueprint.database?.enabled &&
+      !blueprint.database.useExisting &&
+      privateDbSubnetRefs.length < 2
+    ) {
       throw new ValidationError(
         'Reusing an existing VPC with a new RDS database requires at least 2 privateDbSubnetIds in distinct AZs.',
       );
@@ -207,7 +211,10 @@ export function generateApplicationStackTemplate(
       resources['NatEip'] = {
         Type: 'AWS::EC2::EIP',
         DependsOn: 'VpcGatewayAttachment',
-        Properties: { Domain: 'vpc', Tags: [{ Key: 'Name', Value: `${prefix}-nat-eip` }, ...commonTags] },
+        Properties: {
+          Domain: 'vpc',
+          Tags: [{ Key: 'Name', Value: `${prefix}-nat-eip` }, ...commonTags],
+        },
       };
       resources['NatGateway'] = {
         Type: 'AWS::EC2::NatGateway',
@@ -232,7 +239,12 @@ export function generateApplicationStackTemplate(
           NatGatewayId: { Ref: 'NatGateway' },
         },
       };
-      for (const [idx, subName] of ['PrivateAppSubnetA', 'PrivateAppSubnetB', 'PrivateDbSubnetA', 'PrivateDbSubnetB'].entries()) {
+      for (const [idx, subName] of [
+        'PrivateAppSubnetA',
+        'PrivateAppSubnetB',
+        'PrivateDbSubnetA',
+        'PrivateDbSubnetB',
+      ].entries()) {
         resources[`PrivateAssoc${idx}`] = {
           Type: 'AWS::EC2::SubnetRouteTableAssociation',
           Properties: { SubnetId: { Ref: subName }, RouteTableId: { Ref: 'PrivateRouteTable' } },
@@ -303,7 +315,9 @@ export function generateApplicationStackTemplate(
               ServerSideEncryptionByDefault: {
                 SSEAlgorithm: blueprint.storage.encryption,
                 KMSMasterKeyID:
-                  blueprint.storage.encryption === 'aws:kms' ? blueprint.storage.kmsKeyId : undefined,
+                  blueprint.storage.encryption === 'aws:kms'
+                    ? blueprint.storage.kmsKeyId
+                    : undefined,
               },
             },
           ],
@@ -327,7 +341,9 @@ export function generateApplicationStackTemplate(
   // 4. RDS Database + Secrets Manager (if enabled and not reusing existing)
   let dbSecretArnRef: unknown = existing.rdsSecretArn;
   let dbEndpointRef: unknown = existing.rdsEndpoint;
-  let dbPort = blueprint.database?.enabled ? getDefaultPortForEngine(blueprint.database.engine) : 5432;
+  let dbPort = blueprint.database?.enabled
+    ? getDefaultPortForEngine(blueprint.database.engine)
+    : 5432;
 
   if (blueprint.database?.enabled && !blueprint.database.useExisting) {
     const dbCfg = blueprint.database;
@@ -473,7 +489,9 @@ export function generateApplicationStackTemplate(
     imageRef = {
       'Fn::Sub': `\${AWS::AccountId}.dkr.ecr.\${AWS::Region}.amazonaws.com/${blueprint.compute.image.repository}:${blueprint.compute.image.tag}`,
     };
-    outputs['EcrRepositoryUri'] = { Value: { 'Fn::GetAtt': ['AppEcrRepository', 'RepositoryUri'] } };
+    outputs['EcrRepositoryUri'] = {
+      Value: { 'Fn::GetAtt': ['AppEcrRepository', 'RepositoryUri'] },
+    };
   } else if (existing.ecrRepositoryUri && blueprint.compute.image) {
     imageRef = `${existing.ecrRepositoryUri}:${blueprint.compute.image.tag}`;
   }
@@ -513,7 +531,9 @@ export function generateApplicationStackTemplate(
           Type: 'application',
           Scheme: blueprint.network.alb.scheme,
           Subnets:
-            blueprint.network.alb.scheme === 'internet-facing' ? publicSubnetRefs : privateAppSubnetRefs,
+            blueprint.network.alb.scheme === 'internet-facing'
+              ? publicSubnetRefs
+              : privateAppSubnetRefs,
           SecurityGroups: [albSgRef],
           Tags: commonTags,
         },
@@ -523,7 +543,9 @@ export function generateApplicationStackTemplate(
       albZoneRef = { 'Fn::GetAtt': ['AppLoadBalancer', 'CanonicalHostedZoneID'] };
       outputs['AlbDnsName'] = { Value: albDnsRef };
 
-      const hasHttps = blueprint.network.alb.listeners.some((l) => l.protocol === 'HTTPS') && Boolean(existing.acmCertificateArn);
+      const hasHttps =
+        blueprint.network.alb.listeners.some((l) => l.protocol === 'HTTPS') &&
+        Boolean(existing.acmCertificateArn);
 
       resources['HttpListener'] = {
         Type: 'AWS::ElasticLoadBalancingV2::Listener',
@@ -607,7 +629,9 @@ export function generateApplicationStackTemplate(
             },
           ],
         },
-        ManagedPolicyArns: ['arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy'],
+        ManagedPolicyArns: [
+          'arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy',
+        ],
         Policies:
           execPolicyStatements.length > 0
             ? [
@@ -675,15 +699,17 @@ export function generateApplicationStackTemplate(
     if (dbSecretArnRef) {
       containerSecrets.push({
         Name: 'DB_PASSWORD',
-        ValueFrom: typeof dbSecretArnRef === 'string'
-          ? `${dbSecretArnRef}:password::`
-          : { 'Fn::Sub': '${DbCredentialsSecret}:password::' },
+        ValueFrom:
+          typeof dbSecretArnRef === 'string'
+            ? `${dbSecretArnRef}:password::`
+            : { 'Fn::Sub': '${DbCredentialsSecret}:password::' },
       });
       containerSecrets.push({
         Name: 'DB_USERNAME',
-        ValueFrom: typeof dbSecretArnRef === 'string'
-          ? `${dbSecretArnRef}:username::`
-          : { 'Fn::Sub': '${DbCredentialsSecret}:username::' },
+        ValueFrom:
+          typeof dbSecretArnRef === 'string'
+            ? `${dbSecretArnRef}:username::`
+            : { 'Fn::Sub': '${DbCredentialsSecret}:username::' },
       });
     }
 

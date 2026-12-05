@@ -1,9 +1,9 @@
 import * as p from '@clack/prompts';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptPassword, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showSuccess, showTable, showWarning } from '../../cli/display.js';
-import { SecretsAndSsmManager } from './secrets-ssm-manager.js';
+import { promptConfirm, promptPassword, promptSelect, promptText } from '../../cli/prompts.js';
 import { formatDate } from '../../utils/format.js';
+import { SecretsAndSsmManager } from './secrets-ssm-manager.js';
 
 export async function runSecretsAndSsmWizard(ctx: AppContext): Promise<void> {
   const mgr = new SecretsAndSsmManager(ctx.clients.secretsManager(), ctx.clients.ssm());
@@ -32,20 +32,31 @@ export async function runSecretsAndSsmWizard(ctx: AppContext): Promise<void> {
       showTable(
         'AWS Secrets Manager Secrets',
         ['Name', 'ARN', 'Last Changed', 'Rotation'],
-        secrets.map((s) => [s.Name, s.ARN, formatDate(s.LastChangedDate), s.RotationEnabled ? 'Enabled' : 'Off']),
+        secrets.map((s) => [
+          s.Name,
+          s.ARN,
+          formatDate(s.LastChangedDate),
+          s.RotationEnabled ? 'Enabled' : 'Off',
+        ]),
       );
       continue;
     }
 
     if (action === 'create-secret') {
       const name = await promptText({ message: 'Secret name (e.g. production/app/api-key):' });
-      const description = await promptText({ message: 'Description (optional):', defaultValue: '' });
-      const value = await promptPassword({ message: 'Secret value (JSON or string — masked & never logged):' });
+      const description = await promptText({
+        message: 'Description (optional):',
+        defaultValue: '',
+      });
+      const value = await promptPassword({
+        message: 'Secret value (JSON or string — masked & never logged):',
+      });
       const created = await ctx.executor.execute({
         operation: 'CreateSecret',
         resourceType: 'secrets-manager',
         resourceId: name,
-        fn: () => mgr.createSecret({ name, description: description || undefined, secretString: value }),
+        fn: () =>
+          mgr.createSecret({ name, description: description || undefined, secretString: value }),
       });
       showSuccess(`Secret created: ${created.arn}`);
       continue;
@@ -93,7 +104,9 @@ export async function runSecretsAndSsmWizard(ctx: AppContext): Promise<void> {
         actionLabel: 'Schedule Secret Deletion',
         resourceType: 'secrets-manager',
         resourceId: secretId,
-        consequences: ['Schedules secret deletion with a 7-day recovery window. Dependent ECS tasks may fail.'],
+        consequences: [
+          'Schedules secret deletion with a 7-day recovery window. Dependent ECS tasks may fail.',
+        ],
       });
       await ctx.executor.execute({
         operation: 'DeleteSecret',
@@ -106,7 +119,10 @@ export async function runSecretsAndSsmWizard(ctx: AppContext): Promise<void> {
     }
 
     if (action === 'list-params') {
-      const prefix = await promptText({ message: 'Path prefix (e.g. /production/, optional):', defaultValue: '' });
+      const prefix = await promptText({
+        message: 'Path prefix (e.g. /production/, optional):',
+        defaultValue: '',
+      });
       const params = await mgr.listParameters(prefix || undefined);
       showTable(
         'SSM Parameter Store',
@@ -121,7 +137,10 @@ export async function runSecretsAndSsmWizard(ctx: AppContext): Promise<void> {
       const type = await promptSelect<'SecureString' | 'String' | 'StringList'>({
         message: 'Parameter type:',
         options: [
-          { value: 'SecureString', label: 'SecureString (KMS Encrypted — recommended for sensitive configs)' },
+          {
+            value: 'SecureString',
+            label: 'SecureString (KMS Encrypted — recommended for sensitive configs)',
+          },
           { value: 'String', label: 'String' },
           { value: 'StringList', label: 'StringList' },
         ],

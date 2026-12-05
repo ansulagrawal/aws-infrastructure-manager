@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AcmManager } from '../../src/resources/acm/acm-manager.js';
 import {
   AlbManager,
   findPriorityConflict,
   suggestNextAvailablePriority,
 } from '../../src/resources/alb/alb-manager.js';
-import { TargetGroupManager } from '../../src/resources/target-groups/target-group-manager.js';
-import { AcmManager } from '../../src/resources/acm/acm-manager.js';
 import {
-  Route53Manager,
   isZoneAuthoritativeForDomain,
+  Route53Manager,
 } from '../../src/resources/route53/route53-manager.js';
+import { TargetGroupManager } from '../../src/resources/target-groups/target-group-manager.js';
 
 describe('Phase 6 ALB, Target Groups, ACM & Route 53', () => {
   it('detects ALB listener rule priority conflicts and suggests next free priority', async () => {
@@ -43,7 +43,9 @@ describe('Phase 6 ALB, Target Groups, ACM & Route 53', () => {
 
   it('validates Target Group types for Fargate vs EC2', () => {
     const tgMgr = new TargetGroupManager({} as never);
-    expect(() => tgMgr.validateTargetTypeForWorkload('instance', 'ecs-fargate')).toThrow(/targetType='ip'/);
+    expect(() => tgMgr.validateTargetTypeForWorkload('instance', 'ecs-fargate')).toThrow(
+      /targetType='ip'/,
+    );
     expect(() => tgMgr.validateTargetTypeForWorkload('ip', 'ecs-fargate')).not.toThrow();
   });
 

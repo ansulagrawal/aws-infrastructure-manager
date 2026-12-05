@@ -1,18 +1,18 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import sodium from 'libsodium-wrappers';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sodium from 'libsodium-wrappers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
+import { ConfigManager } from '../../src/config/config-manager.js';
+import type { AwsSession } from '../../src/core/aws-session.js';
+import { renderDashboardClientScript } from '../../src/dashboard/ui-app.js';
+import { BlueGreenEc2Orchestrator } from '../../src/deployments/bluegreen-ec2/bluegreen-ec2-orchestrator.js';
 import {
-  GitHubIntegrationClient,
   encryptSecretForGitHub,
+  GitHubIntegrationClient,
   parseGitHubRepoInput,
 } from '../../src/integrations/github-client.js';
-import { BlueGreenEc2Orchestrator } from '../../src/deployments/bluegreen-ec2/bluegreen-ec2-orchestrator.js';
-import { ConfigManager } from '../../src/config/config-manager.js';
-import { AwsSession } from '../../src/core/aws-session.js';
-import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
-import { renderDashboardClientScript } from '../../src/dashboard/ui-app.js';
 
 describe('Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD', () => {
   let tempDir: string;
@@ -119,56 +119,67 @@ describe('Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD', () => {
     const weightedRuleInputs: Array<Record<string, unknown>> = [];
 
     const mockElbv2 = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        const name = cmd.constructor.name;
-        if (name === 'DescribeLoadBalancersCommand') {
-          return {
-            LoadBalancers: [
-              {
-                LoadBalancerArn: 'arn:aws:elasticloadbalancing:ap-south-1:123456789012:loadbalancer/app/shared-app-lb/0123456789abcdef',
-                LoadBalancerName: 'shared-app-lb',
-                VpcId: 'vpc-shared-alb',
-                SecurityGroups: ['sg-alb'],
-                DNSName: 'shared-app-lb-123.ap-south-1.elb.amazonaws.com',
-                CanonicalHostedZoneId: 'ZP97RAFLXTNZK',
-              },
-            ],
-          };
-        }
-        if (name === 'DescribeListenersCommand') {
-          return { Listeners: [{ ListenerArn: 'arn:listener/https-443', Port: 443, Protocol: 'HTTPS' }] };
-        }
-        if (name === 'DescribeRulesCommand') {
-          return { Rules: [{ RuleArn: 'arn:rule/default', Priority: 'default', IsDefault: true }] };
-        }
-        if (name === 'DescribeLoadBalancerAttributesCommand') return { Attributes: [] };
-        if (name === 'CreateTargetGroupCommand') {
-          tgCounter += 1;
-          return { TargetGroups: [{ TargetGroupArn: `arn:tg/${cmd.input['Name']}-${tgCounter}` }] };
-        }
-        if (name === 'CreateRuleCommand') {
-          ruleCounter += 1;
-          weightedRuleInputs.push(cmd.input);
-          return { Rules: [{ RuleArn: `arn:rule/app-${ruleCounter}` }] };
-        }
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          const name = cmd.constructor.name;
+          if (name === 'DescribeLoadBalancersCommand') {
+            return {
+              LoadBalancers: [
+                {
+                  LoadBalancerArn:
+                    'arn:aws:elasticloadbalancing:ap-south-1:123456789012:loadbalancer/app/shared-app-lb/0123456789abcdef',
+                  LoadBalancerName: 'shared-app-lb',
+                  VpcId: 'vpc-shared-alb',
+                  SecurityGroups: ['sg-alb'],
+                  DNSName: 'shared-app-lb-123.ap-south-1.elb.amazonaws.com',
+                  CanonicalHostedZoneId: 'ZP97RAFLXTNZK',
+                },
+              ],
+            };
+          }
+          if (name === 'DescribeListenersCommand') {
+            return {
+              Listeners: [{ ListenerArn: 'arn:listener/https-443', Port: 443, Protocol: 'HTTPS' }],
+            };
+          }
+          if (name === 'DescribeRulesCommand') {
+            return {
+              Rules: [{ RuleArn: 'arn:rule/default', Priority: 'default', IsDefault: true }],
+            };
+          }
+          if (name === 'DescribeLoadBalancerAttributesCommand') return { Attributes: [] };
+          if (name === 'CreateTargetGroupCommand') {
+            tgCounter += 1;
+            return {
+              TargetGroups: [{ TargetGroupArn: `arn:tg/${cmd.input['Name']}-${tgCounter}` }],
+            };
+          }
+          if (name === 'CreateRuleCommand') {
+            ruleCounter += 1;
+            weightedRuleInputs.push(cmd.input);
+            return { Rules: [{ RuleArn: `arn:rule/app-${ruleCounter}` }] };
+          }
+          return {};
+        },
+      ),
     };
 
     const mockEcr = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        if (cmd.constructor.name === 'CreateRepositoryCommand') {
-          const rName = cmd.input['repositoryName'] as string;
-          return {
-            repository: {
-              repositoryName: rName,
-              repositoryUri: `123456789012.dkr.ecr.ap-south-1.amazonaws.com/${rName}`,
-              repositoryArn: `arn:aws:ecr:ap-south-1:123456789012:repository/${rName}`,
-            },
-          };
-        }
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          if (cmd.constructor.name === 'CreateRepositoryCommand') {
+            const rName = cmd.input['repositoryName'] as string;
+            return {
+              repository: {
+                repositoryName: rName,
+                repositoryUri: `123456789012.dkr.ecr.ap-south-1.amazonaws.com/${rName}`,
+                repositoryArn: `arn:aws:ecr:ap-south-1:123456789012:repository/${rName}`,
+              },
+            };
+          }
+          return {};
+        },
+      ),
     };
 
     const mockEc2 = {
@@ -184,7 +195,9 @@ describe('Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD', () => {
         }
         if (name === 'DescribeInstancesCommand') {
           return {
-            Reservations: [{ Instances: [{ InstanceId: `i-app-${ec2Counter}`, State: { Name: 'running' } }] }],
+            Reservations: [
+              { Instances: [{ InstanceId: `i-app-${ec2Counter}`, State: { Name: 'running' } }] },
+            ],
           };
         }
         return {};
@@ -192,24 +205,36 @@ describe('Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD', () => {
     };
 
     const mockIam = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        const name = cmd.constructor.name;
-        if (name === 'GetRoleCommand') {
-          const err = new Error('not found');
-          err.name = 'NoSuchEntity';
-          throw err;
-        }
-        if (name === 'ListOpenIDConnectProvidersCommand') {
-          return { OpenIDConnectProviderList: [{ Arn: 'arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com' }] };
-        }
-        if (name === 'CreateRoleCommand') {
-          return { Role: { Arn: `arn:aws:iam::123456789012:role/${cmd.input['RoleName']}` } };
-        }
-        if (name === 'CreateInstanceProfileCommand') {
-          return { InstanceProfile: { Arn: `arn:aws:iam::123456789012:instance-profile/${cmd.input['InstanceProfileName']}` } };
-        }
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          const name = cmd.constructor.name;
+          if (name === 'GetRoleCommand') {
+            const err = new Error('not found');
+            err.name = 'NoSuchEntity';
+            throw err;
+          }
+          if (name === 'ListOpenIDConnectProvidersCommand') {
+            return {
+              OpenIDConnectProviderList: [
+                {
+                  Arn: 'arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com',
+                },
+              ],
+            };
+          }
+          if (name === 'CreateRoleCommand') {
+            return { Role: { Arn: `arn:aws:iam::123456789012:role/${cmd.input['RoleName']}` } };
+          }
+          if (name === 'CreateInstanceProfileCommand') {
+            return {
+              InstanceProfile: {
+                Arn: `arn:aws:iam::123456789012:instance-profile/${cmd.input['InstanceProfileName']}`,
+              },
+            };
+          }
+          return {};
+        },
+      ),
     };
 
     const mockR53 = { send: vi.fn(async () => ({ HostedZones: [] })) };
@@ -223,7 +248,8 @@ describe('Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD', () => {
     });
 
     const orchestrator = new BlueGreenEc2Orchestrator(clients, cfg);
-    const albArn = 'arn:aws:elasticloadbalancing:ap-south-1:123456789012:loadbalancer/app/shared-app-lb/0123456789abcdef';
+    const albArn =
+      'arn:aws:elasticloadbalancing:ap-south-1:123456789012:loadbalancer/app/shared-app-lb/0123456789abcdef';
 
     const crm = await orchestrator.provision({
       templateId: 'acme-crm-api',

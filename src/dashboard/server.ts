@@ -1,20 +1,20 @@
-import { createServer, IncomingMessage, ServerResponse } from 'node:http';
-import { AwsSession } from '../core/aws-session.js';
-import { AwsClientFactory } from '../aws/clients/client-factory.js';
-import { ConfigManager } from '../config/config-manager.js';
-import { BlueprintManager } from '../config/blueprint-manager.js';
-import { AppLogger, ServerLogLevel } from '../core/logger.js';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AwsClientFactory } from '../aws/clients/client-factory.js';
 import { collectLiveInfrastructureOverview } from '../aws/discovery/live-overview.js';
+import { BlueprintManager } from '../config/blueprint-manager.js';
+import type { ConfigManager } from '../config/config-manager.js';
+import type { AwsSession } from '../core/aws-session.js';
+import { AppLogger, type ServerLogLevel } from '../core/logger.js';
 import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
-import { renderDashboardHtml } from './ui.js';
-import { renderDashboardStyles } from './ui-styles.js';
-import { renderDashboardClientScript } from './ui-app.js';
-import { awsRegionSchema } from '../utils/validation.js';
-import { ApiContext, ApiResponse, jsonResponse } from './api-helpers.js';
-import { handleServiceApiRoute } from './service-routes.js';
-import { handleOrchestrationApiRoute } from './orchestration-routes.js';
-import { handleBlueGreenAndGitHubRoutes } from './bluegreen-github-routes.js';
 import { classifyAwsError } from '../utils/errors.js';
+import { awsRegionSchema } from '../utils/validation.js';
+import { type ApiContext, type ApiResponse, jsonResponse } from './api-helpers.js';
+import { handleBlueGreenAndGitHubRoutes } from './bluegreen-github-routes.js';
+import { handleOrchestrationApiRoute } from './orchestration-routes.js';
+import { handleServiceApiRoute } from './service-routes.js';
+import { renderDashboardHtml } from './ui.js';
+import { renderDashboardClientScript } from './ui-app.js';
+import { renderDashboardStyles } from './ui-styles.js';
 
 export interface DashboardServerHandle {
   url: string;
@@ -85,7 +85,11 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
         return { statusCode: 200, contentType: 'text/css; charset=utf-8', body: css };
       }
       if (method === 'GET' && url.pathname === '/assets/app.js') {
-        return { statusCode: 200, contentType: 'application/javascript; charset=utf-8', body: appJs };
+        return {
+          statusCode: 200,
+          contentType: 'application/javascript; charset=utf-8',
+          body: appJs,
+        };
       }
 
       // Core Session, Overview, Server Logs & Live Jobs

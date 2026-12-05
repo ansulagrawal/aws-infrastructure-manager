@@ -1,18 +1,31 @@
 import { describe, expect, it, vi } from 'vitest';
+import { validateNetworkCompatibility } from '../../src/networking/dependency-validator.js';
 import {
   buildPresetSecurityGroupRules,
   isOverlyBroadRule,
   SecurityGroupManager,
 } from '../../src/networking/security-group-manager.js';
-import { derivePresetSubnetCidrs } from '../../src/networking/vpc-manager.js';
 import { SubnetManager } from '../../src/networking/subnet-manager.js';
-import { validateNetworkCompatibility } from '../../src/networking/dependency-validator.js';
+import { derivePresetSubnetCidrs } from '../../src/networking/vpc-manager.js';
 
 describe('Phase 3 Networking & Security Groups', () => {
   it('blocks overly broad SSH/RDP/DB rules unless explicitly allowed', async () => {
-    expect(isOverlyBroadRule({ protocol: 'tcp', fromPort: 22, toPort: 22, cidrBlocks: ['0.0.0.0/0'] }).risky).toBe(true);
-    expect(isOverlyBroadRule({ protocol: 'tcp', fromPort: 5432, toPort: 5432, cidrBlocks: ['0.0.0.0/0'] }).risky).toBe(true);
-    expect(isOverlyBroadRule({ protocol: 'tcp', fromPort: 443, toPort: 443, cidrBlocks: ['0.0.0.0/0'] }).risky).toBe(false);
+    expect(
+      isOverlyBroadRule({ protocol: 'tcp', fromPort: 22, toPort: 22, cidrBlocks: ['0.0.0.0/0'] })
+        .risky,
+    ).toBe(true);
+    expect(
+      isOverlyBroadRule({
+        protocol: 'tcp',
+        fromPort: 5432,
+        toPort: 5432,
+        cidrBlocks: ['0.0.0.0/0'],
+      }).risky,
+    ).toBe(true);
+    expect(
+      isOverlyBroadRule({ protocol: 'tcp', fromPort: 443, toPort: 443, cidrBlocks: ['0.0.0.0/0'] })
+        .risky,
+    ).toBe(false);
 
     const mockEc2 = { send: vi.fn() };
     const sgMgr = new SecurityGroupManager(mockEc2 as never);
@@ -53,11 +66,21 @@ describe('Phase 3 Networking & Security Groups', () => {
     ];
 
     const pub = subMgr.classifySubnet(
-      { SubnetId: 'subnet-pub', VpcId: 'vpc-1', AvailabilityZone: 'us-east-1a', CidrBlock: '10.0.0.0/24' },
+      {
+        SubnetId: 'subnet-pub',
+        VpcId: 'vpc-1',
+        AvailabilityZone: 'us-east-1a',
+        CidrBlock: '10.0.0.0/24',
+      },
       rts,
     );
     const priv = subMgr.classifySubnet(
-      { SubnetId: 'subnet-priv', VpcId: 'vpc-1', AvailabilityZone: 'us-east-1b', CidrBlock: '10.0.1.0/24' },
+      {
+        SubnetId: 'subnet-priv',
+        VpcId: 'vpc-1',
+        AvailabilityZone: 'us-east-1b',
+        CidrBlock: '10.0.1.0/24',
+      },
       rts,
     );
 
@@ -73,7 +96,15 @@ describe('Phase 3 Networking & Security Groups', () => {
       vpcId: 'vpc-1',
       albScheme: 'internet-facing',
       albSubnets: [
-        { subnetId: 'sub-1', vpcId: 'vpc-1', cidrBlock: '10.0.0.0/24', availabilityZone: 'us-east-1a', mapPublicIpOnLaunch: true, tier: 'private', tags: {} },
+        {
+          subnetId: 'sub-1',
+          vpcId: 'vpc-1',
+          cidrBlock: '10.0.0.0/24',
+          availabilityZone: 'us-east-1a',
+          mapPublicIpOnLaunch: true,
+          tier: 'private',
+          tags: {},
+        },
       ],
     });
     expect(bad.valid).toBe(false);

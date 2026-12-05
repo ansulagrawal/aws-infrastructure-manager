@@ -70,22 +70,32 @@ describe('Phase 2 S3 & IAM Policies', () => {
   it('creates S3 bucket with secure defaults and refuses deleting non-empty or Object-Locked buckets', async () => {
     const commandsSent: string[] = [];
     const mockS3Client = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input?: Record<string, unknown> }) => {
-        commandsSent.push(cmd.constructor.name);
-        if (cmd.constructor.name === 'GetBucketLocationCommand') {
-          return { LocationConstraint: 'ap-south-1' };
-        }
-        if (cmd.constructor.name === 'ListObjectsV2Command') {
-          return { KeyCount: 2, Contents: [{ Key: 'a.txt' }, { Key: 'b.txt' }], IsTruncated: false };
-        }
-        if (cmd.constructor.name === 'ListObjectVersionsCommand') {
-          return { Versions: [{ Key: 'a.txt', VersionId: 'v1' }], DeleteMarkers: [], IsTruncated: false };
-        }
-        if (cmd.constructor.name === 'GetObjectLockConfigurationCommand') {
-          return { ObjectLockConfiguration: { ObjectLockEnabled: 'Enabled' } };
-        }
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input?: Record<string, unknown> }) => {
+          commandsSent.push(cmd.constructor.name);
+          if (cmd.constructor.name === 'GetBucketLocationCommand') {
+            return { LocationConstraint: 'ap-south-1' };
+          }
+          if (cmd.constructor.name === 'ListObjectsV2Command') {
+            return {
+              KeyCount: 2,
+              Contents: [{ Key: 'a.txt' }, { Key: 'b.txt' }],
+              IsTruncated: false,
+            };
+          }
+          if (cmd.constructor.name === 'ListObjectVersionsCommand') {
+            return {
+              Versions: [{ Key: 'a.txt', VersionId: 'v1' }],
+              DeleteMarkers: [],
+              IsTruncated: false,
+            };
+          }
+          if (cmd.constructor.name === 'GetObjectLockConfigurationCommand') {
+            return { ObjectLockConfiguration: { ObjectLockEnabled: 'Enabled' } };
+          }
+          return {};
+        },
+      ),
     };
 
     const s3Mgr = new S3Manager(() => mockS3Client as never);
@@ -105,6 +115,8 @@ describe('Phase 2 S3 & IAM Policies', () => {
     expect(commandsSent).toContain('PutBucketEncryptionCommand');
 
     await expect(s3Mgr.deleteBucket('my-secure-bucket')).rejects.toThrow(/not empty/);
-    await expect(s3Mgr.emptyNonLockedObjects('my-secure-bucket')).rejects.toThrow(/Object Lock enabled/);
+    await expect(s3Mgr.emptyNonLockedObjects('my-secure-bucket')).rejects.toThrow(
+      /Object Lock enabled/,
+    );
   });
 });

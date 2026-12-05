@@ -1,13 +1,13 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptMultiSelect, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showTable } from '../../cli/display.js';
+import { promptConfirm, promptMultiSelect, promptSelect, promptText } from '../../cli/prompts.js';
 import { IamDiscovery } from '../../permissions/iam-discovery.js';
-import { IamManager } from './iam-manager.js';
 import { APPROVED_EC2_MANAGED_POLICIES } from '../../permissions/permission-presets.js';
 import { generateS3PolicyDocument } from '../../permissions/policy-generator.js';
 import { formatDate } from '../../utils/format.js';
+import { IamManager } from './iam-manager.js';
 
 export async function runIamWizard(ctx: AppContext): Promise<void> {
   const discovery = new IamDiscovery(ctx.clients.iam());
@@ -56,7 +56,10 @@ export async function runIamWizard(ctx: AppContext): Promise<void> {
       const details = await discovery.inspectPrincipalPolicies(kind, name);
 
       showKeyValue(`Policies for ${kind} ${name}`, [
-        ['Attached Managed Policies', details.attachedPolicies.map((a) => a.name).join(', ') || 'None'],
+        [
+          'Attached Managed Policies',
+          details.attachedPolicies.map((a) => a.name).join(', ') || 'None',
+        ],
         ['Inline Policies', details.inlinePolicies.map((i) => i.name).join(', ') || 'None'],
       ]);
       for (const inline of details.inlinePolicies) {
@@ -79,7 +82,10 @@ export async function runIamWizard(ctx: AppContext): Promise<void> {
         })),
         initialValues: [APPROVED_EC2_MANAGED_POLICIES[0]!.arn],
       });
-      const confirm = await promptConfirm(`Create IAM role & instance profile "${roleName}"?`, true);
+      const confirm = await promptConfirm(
+        `Create IAM role & instance profile "${roleName}"?`,
+        true,
+      );
       if (!confirm) continue;
 
       const created = await ctx.executor.execute({
@@ -146,7 +152,9 @@ export async function runIamWizard(ctx: AppContext): Promise<void> {
             incomingPolicy: doc,
           }),
       });
-      showSuccess(`Merged inline policy (${res.preservedStatementsCount} unrelated statement(s) preserved).`);
+      showSuccess(
+        `Merged inline policy (${res.preservedStatementsCount} unrelated statement(s) preserved).`,
+      );
     }
   }
 }

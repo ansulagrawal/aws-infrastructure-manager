@@ -1,30 +1,33 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from './app.js';
-import { promptConfirm, promptSelect, promptText } from './prompts.js';
-import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from './display.js';
+import type { DeploymentManifest } from '../config/schemas/index.js';
 import { ChangePlanner } from '../core/change-planner.js';
-import { StackManager } from '../orchestration/stack-manager.js';
+import { SubnetManager } from '../networking/subnet-manager.js';
 import { ChangeSetManager } from '../orchestration/change-set-manager.js';
 import { DeploymentMonitor } from '../orchestration/deployment-monitor.js';
+import { StackManager } from '../orchestration/stack-manager.js';
 import { generateApplicationStackTemplate } from '../orchestration/templates/application-stack-template.js';
-import { SubnetManager } from '../networking/subnet-manager.js';
-import { Ec2Manager } from '../resources/ec2/ec2-manager.js';
-import { RdsManager } from '../resources/rds/rds-manager.js';
-import { S3Manager } from '../resources/s3/s3-manager.js';
 import { AlbManager } from '../resources/alb/alb-manager.js';
-import { DeploymentManifest } from '../config/schemas/index.js';
-import { runS3Wizard } from '../resources/s3/s3-wizard.js';
-import { runEc2Wizard } from '../resources/ec2/ec2-wizard.js';
-import { runRdsWizard } from '../resources/rds/rds-wizard.js';
-import { runEcsWizard } from '../resources/ecs/ecs-wizard.js';
 import { runAlbWizard } from '../resources/alb/alb-wizard.js';
+import { Ec2Manager } from '../resources/ec2/ec2-manager.js';
+import { runEc2Wizard } from '../resources/ec2/ec2-wizard.js';
+import { runEcsWizard } from '../resources/ecs/ecs-wizard.js';
+import { RdsManager } from '../resources/rds/rds-manager.js';
+import { runRdsWizard } from '../resources/rds/rds-wizard.js';
+import { S3Manager } from '../resources/s3/s3-manager.js';
+import { runS3Wizard } from '../resources/s3/s3-wizard.js';
+import type { AppContext } from './app.js';
+import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from './display.js';
+import { promptConfirm, promptSelect, promptText } from './prompts.js';
 
 export async function runUpdateInfrastructureWizard(ctx: AppContext): Promise<void> {
   const mode = await promptSelect({
     message: 'Update Infrastructure:',
     options: [
-      { value: 'stack-blueprint', label: 'Update Application Stack from Blueprint (CloudFormation Change Set)' },
+      {
+        value: 'stack-blueprint',
+        label: 'Update Application Stack from Blueprint (CloudFormation Change Set)',
+      },
       { value: 'reconcile', label: 'Reconcile Deployment Manifest Against Live AWS State' },
       { value: 'drift', label: 'Detect CloudFormation Stack Drift' },
       { value: 'individual', label: 'Update an Individual Resource (S3 / EC2 / RDS / ECS / ALB)' },
@@ -70,7 +73,9 @@ export async function runUpdateInfrastructureWizard(ctx: AppContext): Promise<vo
     });
     const [env, appName] = chosen.split(':');
     const manifest = ctx.configManager.loadDeployment(env!, appName!)!;
-    const spinner = ora(`Reconciling ${manifest.resources.length} resource(s) against AWS...`).start();
+    const spinner = ora(
+      `Reconciling ${manifest.resources.length} resource(s) against AWS...`,
+    ).start();
     const report = await reconcileManifestWithAws(ctx, manifest);
     spinner.stop();
     showTable(
@@ -123,11 +128,15 @@ export async function runUpdateInfrastructureWizard(ctx: AppContext): Promise<vo
   const manifest = ctx.configManager.loadDeployment(env!, appName!)!;
 
   if (!manifest.stackName) {
-    showWarning('This deployment uses direct SDK orchestration; update individual resources via their service wizards.');
+    showWarning(
+      'This deployment uses direct SDK orchestration; update individual resources via their service wizards.',
+    );
     return;
   }
 
-  const bp = ctx.blueprintManager.loadApplicationBlueprint(manifest.blueprintName ?? manifest.applicationName);
+  const bp = ctx.blueprintManager.loadApplicationBlueprint(
+    manifest.blueprintName ?? manifest.applicationName,
+  );
   const updatedBp = structuredClone(bp);
 
   if (updatedBp.compute.type === 'ecs-fargate') {
@@ -147,7 +156,10 @@ export async function runUpdateInfrastructureWizard(ctx: AppContext): Promise<vo
       await promptText({ message: 'Fargate CPU:', defaultValue: String(bp.compute.cpu) }),
     );
     updatedBp.compute.memory = Number(
-      await promptText({ message: 'Fargate Memory (MB):', defaultValue: String(bp.compute.memory) }),
+      await promptText({
+        message: 'Fargate Memory (MB):',
+        defaultValue: String(bp.compute.memory),
+      }),
     );
   }
 
@@ -225,7 +237,10 @@ export async function runUpdateInfrastructureWizard(ctx: AppContext): Promise<vo
     },
   });
 
-  ctx.blueprintManager.saveApplicationBlueprint(manifest.blueprintName ?? manifest.applicationName, updatedBp);
+  ctx.blueprintManager.saveApplicationBlueprint(
+    manifest.blueprintName ?? manifest.applicationName,
+    updatedBp,
+  );
   ctx.configManager.saveDeployment({
     ...manifest,
     updatedAt: new Date().toISOString(),

@@ -1,6 +1,6 @@
-import { Stack } from '@aws-sdk/client-cloudformation';
+import type { Stack } from '@aws-sdk/client-cloudformation';
 import { pollWithBackoff } from '../core/execution-engine.js';
-import { StackManager } from './stack-manager.js';
+import type { StackManager } from './stack-manager.js';
 
 const TERMINAL_SUCCESS_STATUSES = new Set([
   'CREATE_COMPLETE',
@@ -50,7 +50,9 @@ export class DeploymentMonitor {
             seenEventIds.add(ev.EventId);
             if (options.onEvent) {
               const reason = ev.ResourceStatusReason ? ` (${ev.ResourceStatusReason})` : '';
-              options.onEvent(`${ev.LogicalResourceId} [${ev.ResourceType}] -> ${ev.ResourceStatus}${reason}`);
+              options.onEvent(
+                `${ev.LogicalResourceId} [${ev.ResourceType}] -> ${ev.ResourceStatus}${reason}`,
+              );
             }
           }
         }

@@ -51,7 +51,10 @@ const RESTART_PATHS = [
   'secretReferences',
 ];
 
-export function classifyFieldChange(path: string, kind: 'added' | 'removed' | 'changed'): {
+export function classifyFieldChange(
+  path: string,
+  kind: 'added' | 'removed' | 'changed',
+): {
   classification: ChangeClassification;
   riskNote?: string;
 } {

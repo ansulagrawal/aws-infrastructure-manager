@@ -1,10 +1,10 @@
-import pino, { Logger as PinoLogger } from 'pino';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ConfigManager } from '../config/config-manager.js';
+import pino, { type Logger as PinoLogger } from 'pino';
+import type { ConfigManager } from '../config/config-manager.js';
+import type { OperationRecord } from '../config/schemas/index.js';
 import { redactSensitiveData } from '../utils/validation.js';
-import { OperationRecord } from '../config/schemas/index.js';
-import { randomUUID } from 'node:crypto';
 import { JobProgressStore } from './step-tracker.js';
 
 export type ServerLogLevel = 'fatal' | 'error' | 'warn' | 'info' | 'debug';
@@ -47,7 +47,8 @@ export class AppLogger {
     const settings = this.configManager.loadSettings();
     this.level = level ?? settings.logLevel ?? 'info';
     this.consoleLogging =
-      options?.consoleLogging ?? (process.env['VITEST'] ? false : settings.consoleLogging ?? true);
+      options?.consoleLogging ??
+      (process.env['VITEST'] ? false : (settings.consoleLogging ?? true));
 
     this.logFilePath = join(this.configManager.getPaths().logs, 'aws-infra-manager.log');
     this.logger = pino(
@@ -87,7 +88,15 @@ export class AppLogger {
         .slice(-maxLines);
 
       const levelFromNum = (n?: number): ServerLogLevel =>
-        n && n >= 60 ? 'fatal' : n && n >= 50 ? 'error' : n && n >= 40 ? 'warn' : n && n >= 30 ? 'info' : 'debug';
+        n && n >= 60
+          ? 'fatal'
+          : n && n >= 50
+            ? 'error'
+            : n && n >= 40
+              ? 'warn'
+              : n && n >= 30
+                ? 'info'
+                : 'debug';
 
       for (const line of lines) {
         try {
@@ -96,10 +105,14 @@ export class AppLogger {
           this.seq += 1;
           this.buffer.push({
             seq: this.seq,
-            timestamp: typeof time === 'number' ? new Date(time).toISOString() : new Date().toISOString(),
+            timestamp:
+              typeof time === 'number' ? new Date(time).toISOString() : new Date().toISOString(),
             level: levelFromNum(typeof rawLvl === 'number' ? rawLvl : undefined),
             message: String(msg ?? ''),
-            data: Object.keys(rest).length > 0 ? (redactSensitiveData(rest) as Record<string, unknown>) : undefined,
+            data:
+              Object.keys(rest).length > 0
+                ? (redactSensitiveData(rest) as Record<string, unknown>)
+                : undefined,
           });
         } catch {
           // Skip non-JSON line
@@ -143,7 +156,13 @@ export class AppLogger {
     limit?: number;
     level?: ServerLogLevel | 'all';
     search?: string;
-  }): { entries: ServerLogEntry[]; latestSeq: number; level: ServerLogLevel; consoleLogging: boolean; logFilePath: string } {
+  }): {
+    entries: ServerLogEntry[];
+    latestSeq: number;
+    level: ServerLogLevel;
+    consoleLogging: boolean;
+    logFilePath: string;
+  } {
     const sinceSeq = options?.sinceSeq ?? 0;
     const minLevel = options?.level && options.level !== 'all' ? LEVEL_RANK[options.level] : 0;
     const q = options?.search?.trim().toLowerCase() ?? '';
@@ -153,7 +172,8 @@ export class AppLogger {
       if (entry.seq <= sinceSeq) return false;
       if (LEVEL_RANK[entry.level] < minLevel) return false;
       if (q) {
-        const hay = `${entry.message} ${entry.data ? JSON.stringify(entry.data) : ''}`.toLowerCase();
+        const hay =
+          `${entry.message} ${entry.data ? JSON.stringify(entry.data) : ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;

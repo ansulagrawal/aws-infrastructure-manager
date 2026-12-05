@@ -1,16 +1,16 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ReactFrontendOrchestrator } from '../../src/deployments/react-frontend/react-s3-cloudfront-orchestrator.js';
-import { BUILTIN_BLUEGREEN_PRESETS } from '../../src/deployments/bluegreen-ec2/bluegreen-ec2-orchestrator.js';
-import { ConfigManager } from '../../src/config/config-manager.js';
-import { BlueprintManager } from '../../src/config/blueprint-manager.js';
-import { AwsSession } from '../../src/core/aws-session.js';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
+import { BlueprintManager } from '../../src/config/blueprint-manager.js';
+import { ConfigManager } from '../../src/config/config-manager.js';
+import type { AwsSession } from '../../src/core/aws-session.js';
 import { AppLogger } from '../../src/core/logger.js';
 import { handleBlueGreenAndGitHubRoutes } from '../../src/dashboard/bluegreen-github-routes.js';
 import { renderDashboardClientScript } from '../../src/dashboard/ui-app.js';
+import { BUILTIN_BLUEGREEN_PRESETS } from '../../src/deployments/bluegreen-ec2/bluegreen-ec2-orchestrator.js';
+import { ReactFrontendOrchestrator } from '../../src/deployments/react-frontend/react-s3-cloudfront-orchestrator.js';
 
 function createMockClients(opts?: { existingBucketPolicy?: Record<string, unknown> }) {
   let putBucketPolicyDoc: Record<string, unknown> | null = null;
@@ -46,7 +46,18 @@ function createMockClients(opts?: { existingBucketPolicy?: Record<string, unknow
     send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
       const name = cmd.constructor.name;
       if (name === 'ListDistributionsCommand') {
-        return { DistributionList: { Items: [{ Id: 'EOLD123', DomainName: 'dold.cloudfront.net', Status: 'Deployed', Aliases: { Items: [] } }] } };
+        return {
+          DistributionList: {
+            Items: [
+              {
+                Id: 'EOLD123',
+                DomainName: 'dold.cloudfront.net',
+                Status: 'Deployed',
+                Aliases: { Items: [] },
+              },
+            ],
+          },
+        };
       }
       if (name === 'ListOriginAccessControlsCommand') {
         return { OriginAccessControlList: { Items: [] } };
@@ -68,7 +79,11 @@ function createMockClients(opts?: { existingBucketPolicy?: Record<string, unknow
       if (name === 'ListCertificatesCommand') {
         return {
           CertificateSummaryList: [
-            { CertificateArn: 'arn:aws:acm:us-east-1:123456789012:certificate/issued-1', DomainName: 'app.example.com', Status: 'ISSUED' },
+            {
+              CertificateArn: 'arn:aws:acm:us-east-1:123456789012:certificate/issued-1',
+              DomainName: 'app.example.com',
+              Status: 'ISSUED',
+            },
           ],
         };
       }
@@ -131,7 +146,11 @@ function createMockClients(opts?: { existingBucketPolicy?: Record<string, unknow
         return { Roles: [] };
       }
       if (name === 'ListOpenIDConnectProvidersCommand') {
-        return { OpenIDConnectProviderList: [{ Arn: 'arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com' }] };
+        return {
+          OpenIDConnectProviderList: [
+            { Arn: 'arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com' },
+          ],
+        };
       }
       if (name === 'GetRoleCommand') {
         const err = new Error('not found');
@@ -190,7 +209,15 @@ describe('React S3 + CloudFront + Optional Domain/ACM + PHP/Python Presets', () 
     const mocks = createMockClients({
       existingBucketPolicy: {
         Version: '2012-10-17',
-        Statement: [{ Sid: 'ExistingCustomStmt', Effect: 'Deny', Principal: '*', Action: 's3:*', Resource: 'arn:aws:s3:::my-react-web/*' }],
+        Statement: [
+          {
+            Sid: 'ExistingCustomStmt',
+            Effect: 'Deny',
+            Principal: '*',
+            Action: 's3:*',
+            Resource: 'arn:aws:s3:::my-react-web/*',
+          },
+        ],
       },
     });
     const clients = new AwsClientFactory(session, {
@@ -241,7 +268,9 @@ describe('React S3 + CloudFront + Optional Domain/ACM + PHP/Python Presets', () 
     expect(policy.Statement.some((s) => s.Sid?.includes('AllowCloudFrontOAC_E12345CF'))).toBe(true);
 
     // CloudFront default certificate used when domain disabled
-    const distCfg = mocks.getCreateDistributionConfig() as { ViewerCertificate?: { CloudFrontDefaultCertificate?: boolean } };
+    const distCfg = mocks.getCreateDistributionConfig() as {
+      ViewerCertificate?: { CloudFrontDefaultCertificate?: boolean };
+    };
     expect(distCfg.ViewerCertificate?.CloudFrontDefaultCertificate).toBe(true);
   });
 
@@ -328,7 +357,9 @@ describe('React S3 + CloudFront + Optional Domain/ACM + PHP/Python Presets', () 
     expect(res.acmCertificateArn).toBe('arn:aws:acm:us-east-1:123456789012:certificate/new-req-1');
     expect(res.acmValidationRecords?.[0]?.recordName).toBe('_abc.app.example.com.');
     // Pending ACM cert uses CloudFrontDefaultCertificate so CloudFront creation succeeds immediately
-    const distCfg = mocks.getCreateDistributionConfig() as { ViewerCertificate?: { CloudFrontDefaultCertificate?: boolean } };
+    const distCfg = mocks.getCreateDistributionConfig() as {
+      ViewerCertificate?: { CloudFrontDefaultCertificate?: boolean };
+    };
     expect(distCfg.ViewerCertificate?.CloudFrontDefaultCertificate).toBe(true);
   });
 
@@ -378,7 +409,12 @@ describe('React S3 + CloudFront + Optional Domain/ACM + PHP/Python Presets', () 
         s3: { bucketName: 'web-ui-bucket', useExisting: false, versioning: true },
         cloudFront: { spaRoutingFallback: true },
         domain: { enabled: false, certificateMode: 'none' },
-        github: { repoUrlOrSlug: 'acme-corp/acme-web-app', sourceBranch: 'setup', targetBranch: 'main', createOidcRole: true },
+        github: {
+          repoUrlOrSlug: 'acme-corp/acme-web-app',
+          sourceBranch: 'setup',
+          targetBranch: 'main',
+          createOidcRole: true,
+        },
       }),
     );
     expect(provRes?.statusCode).toBe(201);

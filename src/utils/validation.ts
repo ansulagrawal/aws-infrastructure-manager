@@ -16,7 +16,10 @@ export const s3BucketNameSchema = z
   .string()
   .min(3, 'Bucket name must be at least 3 characters')
   .max(63, 'Bucket name must be at most 63 characters')
-  .regex(/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/, 'Bucket name must use lowercase letters, numbers, dots, or hyphens')
+  .regex(
+    /^[a-z0-9][a-z0-9.-]*[a-z0-9]$/,
+    'Bucket name must use lowercase letters, numbers, dots, or hyphens',
+  )
   .refine((name) => !name.includes('..'), 'Bucket name cannot contain consecutive periods')
   .refine(
     (name) => !/^\d+\.\d+\.\d+\.\d+$/.test(name),
@@ -25,10 +28,7 @@ export const s3BucketNameSchema = z
 
 export const cidrBlockSchema = z
   .string()
-  .regex(
-    /^(\d{1,3}\.){3}\d{1,3}\/(\d{1,2})$/,
-    'Must be a valid IPv4 CIDR block (e.g. 10.0.0.0/16)',
-  )
+  .regex(/^(\d{1,3}\.){3}\d{1,3}\/(\d{1,2})$/, 'Must be a valid IPv4 CIDR block (e.g. 10.0.0.0/16)')
   .refine((cidr) => {
     const [ip, prefixStr] = cidr.split('/');
     const prefix = Number(prefixStr);
@@ -52,7 +52,10 @@ export const resourceNameSchema = z
   .string()
   .min(1, 'Name cannot be empty')
   .max(64, 'Name must be 64 characters or fewer')
-  .regex(/^[a-zA-Z][a-zA-Z0-9-_]*$/, 'Must start with a letter and contain only letters, numbers, hyphens, or underscores');
+  .regex(
+    /^[a-zA-Z][a-zA-Z0-9-_]*$/,
+    'Must start with a letter and contain only letters, numbers, hyphens, or underscores',
+  );
 
 export const tagRecordSchema = z.record(z.string().min(1).max(128), z.string().max(256));
 
@@ -63,7 +66,9 @@ export function parseWithSchema<S extends z.ZodTypeAny>(
 ): z.output<S> {
   const result = schema.safeParse(data);
   if (!result.success) {
-    const details = result.error.issues.map((i) => `${i.path.join('.') || 'root'}: ${i.message}`).join('; ');
+    const details = result.error.issues
+      .map((i) => `${i.path.join('.') || 'root'}: ${i.message}`)
+      .join('; ');
     throw new ValidationError(`${label ? `${label}: ` : ''}${details}`, {
       issues: result.error.issues,
     });

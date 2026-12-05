@@ -1,23 +1,29 @@
 import * as p from '@clack/prompts';
-import { AppContext } from './app.js';
-import { promptConfirm, promptMultiSelect, promptSelect } from './prompts.js';
-import { showInfo, showSuccess, showTable, showWarning } from './display.js';
 import { DeletionSafetyEngine } from '../core/deletion-engine.js';
-import { StackManager } from '../orchestration/stack-manager.js';
 import { DeploymentMonitor } from '../orchestration/deployment-monitor.js';
-import { runS3Wizard } from '../resources/s3/s3-wizard.js';
-import { runEc2Wizard } from '../resources/ec2/ec2-wizard.js';
-import { runRdsWizard } from '../resources/rds/rds-wizard.js';
-import { runEcsWizard } from '../resources/ecs/ecs-wizard.js';
+import { StackManager } from '../orchestration/stack-manager.js';
 import { runAlbWizard } from '../resources/alb/alb-wizard.js';
+import { runEc2Wizard } from '../resources/ec2/ec2-wizard.js';
+import { runEcsWizard } from '../resources/ecs/ecs-wizard.js';
 import { runNetworkingWizard } from '../resources/networking/networking-wizard.js';
+import { runRdsWizard } from '../resources/rds/rds-wizard.js';
+import { runS3Wizard } from '../resources/s3/s3-wizard.js';
+import type { AppContext } from './app.js';
+import { showInfo, showSuccess, showTable, showWarning } from './display.js';
+import { promptConfirm, promptMultiSelect, promptSelect } from './prompts.js';
 
 export async function runDeleteInfrastructureWizard(ctx: AppContext): Promise<void> {
   const choice = await promptSelect({
     message: 'Safe Infrastructure Deletion:',
     options: [
-      { value: 'stack', label: 'Delete Managed Application Stack (with dependency & retention protection)' },
-      { value: 'individual', label: 'Delete Individual Resource (S3 / EC2 / RDS / ECS / ALB / VPC)' },
+      {
+        value: 'stack',
+        label: 'Delete Managed Application Stack (with dependency & retention protection)',
+      },
+      {
+        value: 'individual',
+        label: 'Delete Individual Resource (S3 / EC2 / RDS / ECS / ALB / VPC)',
+      },
       { value: 'back', label: 'Back' },
     ],
   });
@@ -93,7 +99,10 @@ export async function runDeleteInfrastructureWizard(ctx: AppContext): Promise<vo
   });
 
   if (mode === 'untrack-only') {
-    const ok = await promptConfirm(`Mark "${appName}" (${env}) as untracked locally without touching AWS?`, false);
+    const ok = await promptConfirm(
+      `Mark "${appName}" (${env}) as untracked locally without touching AWS?`,
+      false,
+    );
     if (!ok) return;
     ctx.configManager.saveDeployment({
       ...manifest,
@@ -113,7 +122,9 @@ export async function runDeleteInfrastructureWizard(ctx: AppContext): Promise<vo
   }
 
   if (!manifest.stackName) {
-    showWarning('This deployment has no CloudFormation stack; delete individual resources safely via their service wizards.');
+    showWarning(
+      'This deployment has no CloudFormation stack; delete individual resources safely via their service wizards.',
+    );
     return;
   }
 
@@ -130,9 +141,12 @@ export async function runDeleteInfrastructureWizard(ctx: AppContext): Promise<vo
 
   let retainLogicalIds: string[] = [];
   if (retainCandidates.length > 0) {
-    showWarning('Stateful resources detected in stack (S3 / RDS / Secrets). Retaining prevents accidental data loss.');
+    showWarning(
+      'Stateful resources detected in stack (S3 / RDS / Secrets). Retaining prevents accidental data loss.',
+    );
     retainLogicalIds = await promptMultiSelect({
-      message: 'Select stateful resources to RETAIN (leave unselected only if you want them deleted per stack DeletionPolicy):',
+      message:
+        'Select stateful resources to RETAIN (leave unselected only if you want them deleted per stack DeletionPolicy):',
       options: retainCandidates.map((r) => ({
         value: r.LogicalResourceId ?? '',
         label: `${r.LogicalResourceId} (${r.ResourceType})`,

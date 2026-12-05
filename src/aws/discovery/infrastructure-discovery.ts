@@ -1,17 +1,17 @@
-import { AwsClientFactory } from '../clients/client-factory.js';
-import { S3Manager } from '../../resources/s3/s3-manager.js';
-import { Ec2Manager } from '../../resources/ec2/ec2-manager.js';
-import { RdsManager } from '../../resources/rds/rds-manager.js';
-import { EcsManager } from '../../resources/ecs/ecs-manager.js';
-import { EcrManager } from '../../resources/ecr/ecr-manager.js';
-import { AlbManager } from '../../resources/alb/alb-manager.js';
-import { TargetGroupManager } from '../../resources/target-groups/target-group-manager.js';
-import { VpcManager } from '../../networking/vpc-manager.js';
+import type { ManagedResourceRef } from '../../config/schemas/index.js';
 import { SecurityGroupManager } from '../../networking/security-group-manager.js';
-import { Route53Manager } from '../../resources/route53/route53-manager.js';
-import { AcmManager } from '../../resources/acm/acm-manager.js';
+import { VpcManager } from '../../networking/vpc-manager.js';
 import { IamDiscovery } from '../../permissions/iam-discovery.js';
-import { ManagedResourceRef } from '../../config/schemas/index.js';
+import { AcmManager } from '../../resources/acm/acm-manager.js';
+import { AlbManager } from '../../resources/alb/alb-manager.js';
+import { Ec2Manager } from '../../resources/ec2/ec2-manager.js';
+import { EcrManager } from '../../resources/ecr/ecr-manager.js';
+import { EcsManager } from '../../resources/ecs/ecs-manager.js';
+import { RdsManager } from '../../resources/rds/rds-manager.js';
+import { Route53Manager } from '../../resources/route53/route53-manager.js';
+import { S3Manager } from '../../resources/s3/s3-manager.js';
+import { TargetGroupManager } from '../../resources/target-groups/target-group-manager.js';
+import type { AwsClientFactory } from '../clients/client-factory.js';
 
 export interface DiscoveredResource {
   id: string;
@@ -193,18 +193,20 @@ export class InfrastructureDiscovery {
 
     if (include('acm-certificate')) {
       tasks.push(
-        new AcmManager(this.clients.acm(this.region), this.region).listCertificates().then((certs) => {
-          for (const c of certs) {
-            results.push({
-              id: c.CertificateArn ?? '',
-              arn: c.CertificateArn,
-              name: c.DomainName,
-              type: 'acm-certificate',
-              region: this.region,
-              details: `${c.Status} | ${c.Type}`,
-            });
-          }
-        }),
+        new AcmManager(this.clients.acm(this.region), this.region)
+          .listCertificates()
+          .then((certs) => {
+            for (const c of certs) {
+              results.push({
+                id: c.CertificateArn ?? '',
+                arn: c.CertificateArn,
+                name: c.DomainName,
+                type: 'acm-certificate',
+                region: this.region,
+                details: `${c.Status} | ${c.Type}`,
+              });
+            }
+          }),
       );
     }
 

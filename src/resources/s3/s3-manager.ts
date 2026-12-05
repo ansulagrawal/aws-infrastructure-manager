@@ -1,51 +1,51 @@
 import {
-  S3Client,
-  ListBucketsCommand,
+  type BucketLocationConstraint,
+  type CORSRule,
   CreateBucketCommand,
   DeleteBucketCommand,
-  GetBucketLocationCommand,
-  GetBucketVersioningCommand,
-  PutBucketVersioningCommand,
-  GetBucketEncryptionCommand,
-  PutBucketEncryptionCommand,
-  GetPublicAccessBlockCommand,
-  PutPublicAccessBlockCommand,
-  GetBucketOwnershipControlsCommand,
-  PutBucketOwnershipControlsCommand,
-  GetBucketLifecycleConfigurationCommand,
-  PutBucketLifecycleConfigurationCommand,
-  DeleteBucketLifecycleCommand,
-  GetBucketCorsCommand,
-  PutBucketCorsCommand,
   DeleteBucketCorsCommand,
-  GetBucketLoggingCommand,
-  PutBucketLoggingCommand,
-  GetBucketNotificationConfigurationCommand,
-  PutBucketNotificationConfigurationCommand,
-  GetBucketTaggingCommand,
-  PutBucketTaggingCommand,
-  GetBucketPolicyCommand,
-  PutBucketPolicyCommand,
-  GetObjectLockConfigurationCommand,
-  GetBucketWebsiteCommand,
-  PutBucketWebsiteCommand,
+  DeleteBucketLifecycleCommand,
   DeleteBucketWebsiteCommand,
+  DeleteObjectsCommand,
   GetBucketAccelerateConfigurationCommand,
-  PutBucketAccelerateConfigurationCommand,
+  GetBucketCorsCommand,
+  GetBucketEncryptionCommand,
+  GetBucketLifecycleConfigurationCommand,
+  GetBucketLocationCommand,
+  GetBucketLoggingCommand,
+  GetBucketNotificationConfigurationCommand,
+  GetBucketOwnershipControlsCommand,
+  GetBucketPolicyCommand,
   GetBucketReplicationCommand,
-  PutBucketReplicationCommand,
+  GetBucketTaggingCommand,
+  GetBucketVersioningCommand,
+  GetBucketWebsiteCommand,
+  GetObjectLockConfigurationCommand,
+  GetPublicAccessBlockCommand,
+  type LifecycleRule,
+  ListBucketsCommand,
   ListObjectsV2Command,
   ListObjectVersionsCommand,
-  DeleteObjectsCommand,
-  BucketLocationConstraint,
-  CORSRule,
-  LifecycleRule,
-  NotificationConfiguration,
-  ReplicationConfiguration,
+  type NotificationConfiguration,
+  PutBucketAccelerateConfigurationCommand,
+  PutBucketCorsCommand,
+  PutBucketEncryptionCommand,
+  PutBucketLifecycleConfigurationCommand,
+  PutBucketLoggingCommand,
+  PutBucketNotificationConfigurationCommand,
+  PutBucketOwnershipControlsCommand,
+  PutBucketPolicyCommand,
+  PutBucketReplicationCommand,
+  PutBucketTaggingCommand,
+  PutBucketVersioningCommand,
+  PutBucketWebsiteCommand,
+  PutPublicAccessBlockCommand,
+  type ReplicationConfiguration,
+  type S3Client,
 } from '@aws-sdk/client-s3';
+import type { IamPolicyDocument } from '../../permissions/policy-generator.js';
+import { mergePolicyDocuments, type PolicyMergeResult } from '../../permissions/policy-merger.js';
 import { AwsInfraError, classifyAwsError } from '../../utils/errors.js';
-import { IamPolicyDocument } from '../../permissions/policy-generator.js';
-import { mergePolicyDocuments, PolicyMergeResult } from '../../permissions/policy-merger.js';
 import { normalizeTags, toAwsTags } from '../../utils/format.js';
 
 export interface S3CreateConfig {
@@ -126,7 +126,9 @@ export class S3Manager {
     }
   }
 
-  public async listBuckets(regionFilter?: string): Promise<Array<{ name: string; creationDate?: Date; region?: string }>> {
+  public async listBuckets(
+    regionFilter?: string,
+  ): Promise<Array<{ name: string; creationDate?: Date; region?: string }>> {
     try {
       const client = this.s3Factory();
       const res = await client.send(new ListBucketsCommand({}));
@@ -324,19 +326,29 @@ export class S3Manager {
         this.safeCall(() => client.send(new GetBucketVersioningCommand({ Bucket: bucketName }))),
         this.safeCall(() => client.send(new GetBucketEncryptionCommand({ Bucket: bucketName }))),
         this.safeCall(() => client.send(new GetPublicAccessBlockCommand({ Bucket: bucketName }))),
-        this.safeCall(() => client.send(new GetBucketOwnershipControlsCommand({ Bucket: bucketName }))),
-        this.safeCall(() => client.send(new GetObjectLockConfigurationCommand({ Bucket: bucketName }))),
-        this.safeCall(() => client.send(new GetBucketLifecycleConfigurationCommand({ Bucket: bucketName }))),
+        this.safeCall(() =>
+          client.send(new GetBucketOwnershipControlsCommand({ Bucket: bucketName })),
+        ),
+        this.safeCall(() =>
+          client.send(new GetObjectLockConfigurationCommand({ Bucket: bucketName })),
+        ),
+        this.safeCall(() =>
+          client.send(new GetBucketLifecycleConfigurationCommand({ Bucket: bucketName })),
+        ),
         this.safeCall(() => client.send(new GetBucketCorsCommand({ Bucket: bucketName }))),
         this.safeCall(() => client.send(new GetBucketLoggingCommand({ Bucket: bucketName }))),
         this.safeCall(() => client.send(new GetBucketWebsiteCommand({ Bucket: bucketName }))),
-        this.safeCall(() => client.send(new GetBucketAccelerateConfigurationCommand({ Bucket: bucketName }))),
+        this.safeCall(() =>
+          client.send(new GetBucketAccelerateConfigurationCommand({ Bucket: bucketName })),
+        ),
         this.safeCall(() => client.send(new GetBucketPolicyCommand({ Bucket: bucketName }))),
         this.safeCall(() => client.send(new GetBucketReplicationCommand({ Bucket: bucketName }))),
         this.safeCall(() => client.send(new GetBucketTaggingCommand({ Bucket: bucketName }))),
       ]);
 
-      const encRule = encryption?.ServerSideEncryptionConfiguration?.Rules?.[0]?.ApplyServerSideEncryptionByDefault;
+      const encRule =
+        encryption?.ServerSideEncryptionConfiguration?.Rules?.[0]
+          ?.ApplyServerSideEncryptionByDefault;
       const pabCfg = pab?.PublicAccessBlockConfiguration;
       const policyDoc = policy?.Policy ? (JSON.parse(policy.Policy) as IamPolicyDocument) : null;
 
@@ -395,7 +407,9 @@ export class S3Manager {
     const client = this.s3Factory(region);
     let existingDoc: IamPolicyDocument | null = null;
 
-    const existing = await this.safeCall(() => client.send(new GetBucketPolicyCommand({ Bucket: bucketName })));
+    const existing = await this.safeCall(() =>
+      client.send(new GetBucketPolicyCommand({ Bucket: bucketName })),
+    );
     if (existing?.Policy) {
       existingDoc = JSON.parse(existing.Policy) as IamPolicyDocument;
     }
@@ -452,7 +466,9 @@ export class S3Manager {
                   ApplyServerSideEncryptionByDefault: {
                     SSEAlgorithm: updates.encryption.algorithm,
                     KMSMasterKeyID:
-                      updates.encryption.algorithm === 'aws:kms' ? updates.encryption.kmsKeyId : undefined,
+                      updates.encryption.algorithm === 'aws:kms'
+                        ? updates.encryption.kmsKeyId
+                        : undefined,
                   },
                   BucketKeyEnabled: updates.encryption.algorithm === 'aws:kms',
                 },
@@ -575,11 +591,13 @@ export class S3Manager {
       const [objs, vers, lock] = await Promise.all([
         client.send(new ListObjectsV2Command({ Bucket: bucketName, MaxKeys: 1000 })),
         client.send(new ListObjectVersionsCommand({ Bucket: bucketName, MaxKeys: 1000 })),
-        this.safeCall(() => client.send(new GetObjectLockConfigurationCommand({ Bucket: bucketName }))),
+        this.safeCall(() =>
+          client.send(new GetObjectLockConfigurationCommand({ Bucket: bucketName })),
+        ),
       ]);
 
       return {
-        objectCountSampled: objs.KeyCount ?? (objs.Contents?.length ?? 0),
+        objectCountSampled: objs.KeyCount ?? objs.Contents?.length ?? 0,
         versionCountSampled: vers.Versions?.length ?? 0,
         deleteMarkerCountSampled: vers.DeleteMarkers?.length ?? 0,
         isTruncated: Boolean(objs.IsTruncated || vers.IsTruncated),
@@ -598,13 +616,16 @@ export class S3Manager {
     const region = await this.getBucketRegion(bucketName);
     const client = this.s3Factory(region);
 
-    const lock = await this.safeCall(() => client.send(new GetObjectLockConfigurationCommand({ Bucket: bucketName })));
+    const lock = await this.safeCall(() =>
+      client.send(new GetObjectLockConfigurationCommand({ Bucket: bucketName })),
+    );
     if (lock?.ObjectLockConfiguration?.ObjectLockEnabled === 'Enabled') {
       throw new AwsInfraError(
         `Bucket ${bucketName} has S3 Object Lock enabled. Automatic emptying is refused to protect retention and legal holds.`,
         'SAFETY_VIOLATION',
         {
-          remediation: 'Inspect individual object locks and wait for retention expiry before manual cleanup.',
+          remediation:
+            'Inspect individual object locks and wait for retention expiry before manual cleanup.',
         },
       );
     }
@@ -673,7 +694,8 @@ export class S3Manager {
         `Bucket ${bucketName} is not empty (${summary.objectCountSampled} objects, ${summary.versionCountSampled} versions, ${summary.deleteMarkerCountSampled} delete markers).`,
         'SAFETY_VIOLATION',
         {
-          remediation: 'Confirm explicit emptying of non-locked objects before deleting the bucket.',
+          remediation:
+            'Confirm explicit emptying of non-locked objects before deleting the bucket.',
         },
       );
     }

@@ -1,8 +1,8 @@
-import { RdsManager, getDefaultPortForEngine } from '../resources/rds/rds-manager.js';
-import { EcsManager } from '../resources/ecs/ecs-manager.js';
-import { SecurityGroupManager } from '../networking/security-group-manager.js';
-import { IamManager } from '../resources/iam/iam-manager.js';
+import type { SecurityGroupManager } from '../networking/security-group-manager.js';
 import { generateLeastPrivilegeSecretsPolicy } from '../permissions/policy-generator.js';
+import type { EcsManager } from '../resources/ecs/ecs-manager.js';
+import type { IamManager } from '../resources/iam/iam-manager.js';
+import { getDefaultPortForEngine, type RdsManager } from '../resources/rds/rds-manager.js';
 import { DependencyError, ValidationError } from '../utils/errors.js';
 
 export interface ConnectRdsToEcsInput {
@@ -40,13 +40,17 @@ export class RdsEcsConnector {
       throw new ValidationError(`RDS instance '${input.rdsIdentifier}' not found.`);
     }
     if (!db.Endpoint?.Address) {
-      throw new ValidationError(`RDS instance '${input.rdsIdentifier}' does not have an available endpoint yet.`);
+      throw new ValidationError(
+        `RDS instance '${input.rdsIdentifier}' does not have an available endpoint yet.`,
+      );
     }
 
     const rdsVpcId = db.DBSubnetGroup?.VpcId;
     const rdsSgId = db.VpcSecurityGroups?.[0]?.VpcSecurityGroupId;
     if (!rdsVpcId || !rdsSgId) {
-      throw new DependencyError(`RDS instance '${input.rdsIdentifier}' is missing VPC or Security Group metadata.`);
+      throw new DependencyError(
+        `RDS instance '${input.rdsIdentifier}' is missing VPC or Security Group metadata.`,
+      );
     }
 
     const services = await this.ecsMgr.listServices(input.ecsClusterName);
@@ -59,7 +63,9 @@ export class RdsEcsConnector {
 
     const ecsSgId = svc.networkConfiguration?.awsvpcConfiguration?.securityGroups?.[0];
     if (!ecsSgId) {
-      throw new DependencyError(`ECS service '${input.ecsServiceName}' has no awsvpc security group configured.`);
+      throw new DependencyError(
+        `ECS service '${input.ecsServiceName}' has no awsvpc security group configured.`,
+      );
     }
 
     const ecsSg = await this.sgMgr.getSecurityGroup(ecsSgId);
@@ -82,10 +88,14 @@ export class RdsEcsConnector {
       );
     }
 
-    const td = svc.taskDefinition ? await this.ecsMgr.describeTaskDefinition(svc.taskDefinition) : null;
+    const td = svc.taskDefinition
+      ? await this.ecsMgr.describeTaskDefinition(svc.taskDefinition)
+      : null;
     const execRoleArn = td?.executionRoleArn;
     if (!execRoleArn) {
-      throw new ValidationError(`ECS task definition for '${input.ecsServiceName}' has no executionRoleArn.`);
+      throw new ValidationError(
+        `ECS task definition for '${input.ecsServiceName}' has no executionRoleArn.`,
+      );
     }
     const ecsExecutionRoleName = execRoleArn.split('/').pop() ?? execRoleArn;
 
@@ -115,7 +125,10 @@ export class RdsEcsConnector {
     };
   }
 
-  public async executeConnection(plan: ConnectRdsToEcsPlan, region: string): Promise<{
+  public async executeConnection(
+    plan: ConnectRdsToEcsPlan,
+    region: string,
+  ): Promise<{
     newTaskDefinitionArn: string;
   }> {
     // 1. Ensure RDS SG allows inbound DB port ONLY from ECS SG
@@ -143,7 +156,9 @@ export class RdsEcsConnector {
     // 3. Register updated Task Definition injecting DB_HOST/DB_PORT and Secrets Manager DB_USERNAME/DB_PASSWORD
     const services = await this.ecsMgr.listServices(plan.ecsVpcId).catch(() => []);
     void services; // clusterName required on update; caller passes cluster & service
-    throw new ValidationError('Use executeConnectionForService() with clusterName and serviceName.');
+    throw new ValidationError(
+      'Use executeConnectionForService() with clusterName and serviceName.',
+    );
   }
 
   public async executeConnectionForService(
@@ -177,7 +192,9 @@ export class RdsEcsConnector {
       : null;
 
     if (!currTd || !currTd.containerDefinitions?.[0]) {
-      throw new ValidationError(`Could not load task definition for service '${options.serviceName}'.`);
+      throw new ValidationError(
+        `Could not load task definition for service '${options.serviceName}'.`,
+      );
     }
 
     const newTd = await this.ecsMgr.registerTaskDefinition({
@@ -194,8 +211,12 @@ export class RdsEcsConnector {
         currTd.containerDefinitions[0].logConfiguration?.options?.['awslogs-region'] ??
         options.region,
       containers: currTd.containerDefinitions.map((c, idx) => {
-        const envMap = Object.fromEntries((c.environment ?? []).map((e) => [e.name!, e.value ?? '']));
-        const secMap = Object.fromEntries((c.secrets ?? []).map((s) => [s.name!, s.valueFrom ?? '']));
+        const envMap = Object.fromEntries(
+          (c.environment ?? []).map((e) => [e.name!, e.value ?? '']),
+        );
+        const secMap = Object.fromEntries(
+          (c.secrets ?? []).map((s) => [s.name!, s.valueFrom ?? '']),
+        );
         if (idx === 0) {
           envMap['DB_HOST'] = plan.rdsEndpoint;
           envMap['DB_PORT'] = String(plan.rdsPort);

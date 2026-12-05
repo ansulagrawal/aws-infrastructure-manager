@@ -1,5 +1,5 @@
-import { ClassifiedSubnet } from './subnet-manager.js';
 import { DependencyError } from '../utils/errors.js';
+import type { ClassifiedSubnet } from './subnet-manager.js';
 
 export interface NetworkValidationInput {
   vpcId: string;
@@ -16,14 +16,18 @@ export interface NetworkValidationResult {
   errors: string[];
 }
 
-export function validateNetworkCompatibility(input: NetworkValidationInput): NetworkValidationResult {
+export function validateNetworkCompatibility(
+  input: NetworkValidationInput,
+): NetworkValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
 
   const checkSameVpc = (label: string, subnets?: ClassifiedSubnet[]) => {
     for (const s of subnets ?? []) {
       if (s.vpcId !== input.vpcId) {
-        errors.push(`${label} subnet ${s.subnetId} belongs to VPC ${s.vpcId}, expected ${input.vpcId}.`);
+        errors.push(
+          `${label} subnet ${s.subnetId} belongs to VPC ${s.vpcId}, expected ${input.vpcId}.`,
+        );
       }
     }
   };
@@ -41,7 +45,9 @@ export function validateNetworkCompatibility(input: NetworkValidationInput): Net
   if (input.albSubnets && input.albSubnets.length > 0) {
     const distinctAzs = new Set(input.albSubnets.map((s) => s.availabilityZone));
     if (distinctAzs.size < 2) {
-      errors.push('Application Load Balancer requires subnets in at least 2 distinct Availability Zones.');
+      errors.push(
+        'Application Load Balancer requires subnets in at least 2 distinct Availability Zones.',
+      );
     }
     if (input.albScheme === 'internet-facing') {
       const nonPublic = input.albSubnets.filter((s) => s.tier !== 'public');
@@ -56,7 +62,9 @@ export function validateNetworkCompatibility(input: NetworkValidationInput): Net
   if (input.dbSubnets && input.dbSubnets.length > 0) {
     const distinctDbAzs = new Set(input.dbSubnets.map((s) => s.availabilityZone));
     if (distinctDbAzs.size < 2) {
-      errors.push('RDS DB Subnet Group requires subnets in at least 2 distinct Availability Zones.');
+      errors.push(
+        'RDS DB Subnet Group requires subnets in at least 2 distinct Availability Zones.',
+      );
     }
     const publicDb = input.dbSubnets.filter((s) => s.tier === 'public');
     if (publicDb.length > 0) {

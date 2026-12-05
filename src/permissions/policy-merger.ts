@@ -1,4 +1,8 @@
-import { IamPolicyDocument, IamStatement, MANAGED_SID_PREFIX } from './policy-generator.js';
+import {
+  type IamPolicyDocument,
+  type IamStatement,
+  MANAGED_SID_PREFIX,
+} from './policy-generator.js';
 
 export interface PolicyMergeResult {
   merged: IamPolicyDocument;

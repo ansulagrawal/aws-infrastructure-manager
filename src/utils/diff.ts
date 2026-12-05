@@ -1,5 +1,5 @@
-import { createTwoFilesPatch, diffLines } from 'diff';
 import chalk from 'chalk';
+import { createTwoFilesPatch, diffLines } from 'diff';
 import YAML from 'yaml';
 
 export interface FieldDiff {
@@ -9,11 +9,7 @@ export interface FieldDiff {
   after?: unknown;
 }
 
-export function diffObjects(
-  before: unknown,
-  after: unknown,
-  prefix = '',
-): FieldDiff[] {
+export function diffObjects(before: unknown, after: unknown, prefix = ''): FieldDiff[] {
   const diffs: FieldDiff[] = [];
 
   if (before === after) return diffs;

@@ -1,20 +1,23 @@
 import * as p from '@clack/prompts';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showWarning } from '../../cli/display.js';
-import { RdsManager, getDefaultPortForEngine } from '../../resources/rds/rds-manager.js';
-import { EcsManager } from '../../resources/ecs/ecs-manager.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import { SecurityGroupManager } from '../../networking/security-group-manager.js';
+import { EcsManager } from '../../resources/ecs/ecs-manager.js';
 import { IamManager } from '../../resources/iam/iam-manager.js';
-import { RdsEcsConnector } from '../rds-ecs-connector.js';
+import { getDefaultPortForEngine, RdsManager } from '../../resources/rds/rds-manager.js';
 import { runRdsWizard } from '../../resources/rds/rds-wizard.js';
+import { RdsEcsConnector } from '../rds-ecs-connector.js';
 
 export async function runDatabaseStackWizard(ctx: AppContext): Promise<void> {
   const mode = await promptSelect({
     message: 'Database Stack & Application Connectivity:',
     options: [
       { value: 'create-standalone', label: 'Deploy Standalone Private RDS Database' },
-      { value: 'connect-ecs', label: 'Connect Existing RDS Database to ECS Fargate Service (SG + Secrets Manager)' },
+      {
+        value: 'connect-ecs',
+        label: 'Connect Existing RDS Database to ECS Fargate Service (SG + Secrets Manager)',
+      },
       { value: 'back', label: 'Back' },
     ],
   });
@@ -75,10 +78,13 @@ export async function connectRdsToEcsWizard(ctx: AppContext): Promise<void> {
   const selectedDb = dbs.find((d) => d.DBInstanceIdentifier === rdsIdentifier)!;
   let secretArn = selectedDb.MasterUserSecret?.SecretArn;
   if (!secretArn) {
-    showInfo('RDS instance does not have a MasterUserSecret ARN attached; provide an existing Secrets Manager ARN.');
+    showInfo(
+      'RDS instance does not have a MasterUserSecret ARN attached; provide an existing Secrets Manager ARN.',
+    );
     secretArn = await promptText({
       message: 'Secrets Manager ARN (containing username & password JSON keys):',
-      validate: (v) => (v.startsWith('arn:aws:secretsmanager:') ? undefined : 'Must be a valid Secrets Manager ARN'),
+      validate: (v) =>
+        v.startsWith('arn:aws:secretsmanager:') ? undefined : 'Must be a valid Secrets Manager ARN',
     });
   }
 
@@ -92,7 +98,10 @@ export async function connectRdsToEcsWizard(ctx: AppContext): Promise<void> {
   showKeyValue('RDS + ECS Connectivity Plan', [
     ['RDS Endpoint', `${plan.rdsEndpoint}:${plan.rdsPort} (${plan.rdsEngine})`],
     ['VPC Match', `${plan.rdsVpcId} == ${plan.ecsVpcId}`],
-    ['RDS Security Group', `${plan.rdsSecurityGroupId} (allow ${plan.rdsPort} from ${plan.ecsSecurityGroupId})`],
+    [
+      'RDS Security Group',
+      `${plan.rdsSecurityGroupId} (allow ${plan.rdsPort} from ${plan.ecsSecurityGroupId})`,
+    ],
     ['SG Rule Status', plan.sgRuleAlreadyPresent ? 'Already present' : 'Will be added'],
     ['ECS Execution Role', `${plan.ecsExecutionRoleName} (grant GetSecretValue on Secret ARN)`],
     ['Secrets Manager ARN', plan.secretArn],
@@ -104,7 +113,12 @@ export async function connectRdsToEcsWizard(ctx: AppContext): Promise<void> {
     'Container Configuration Preview',
   );
 
-  if (!(await promptConfirm('Apply SG rule, IAM policy, and roll out updated ECS Task Definition?', false))) {
+  if (
+    !(await promptConfirm(
+      'Apply SG rule, IAM policy, and roll out updated ECS Task Definition?',
+      false,
+    ))
+  ) {
     return;
   }
 
@@ -121,5 +135,7 @@ export async function connectRdsToEcsWizard(ctx: AppContext): Promise<void> {
       }),
   });
 
-  showSuccess(`Connected ${rdsIdentifier} -> ${serviceName} (Task Def: ${res.newTaskDefinitionArn})`);
+  showSuccess(
+    `Connected ${rdsIdentifier} -> ${serviceName} (Task Def: ${res.newTaskDefinitionArn})`,
+  );
 }

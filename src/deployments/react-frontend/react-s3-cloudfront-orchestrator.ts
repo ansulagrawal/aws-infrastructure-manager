@@ -1,24 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import {
-  IAMClient,
   CreateRoleCommand,
-  PutRolePolicyCommand,
   GetRoleCommand,
+  type IAMClient,
+  PutRolePolicyCommand,
 } from '@aws-sdk/client-iam';
-import { AwsClientFactory } from '../../aws/clients/client-factory.js';
-import { ConfigManager } from '../../config/config-manager.js';
-import { S3Manager } from '../../resources/s3/s3-manager.js';
-import {
-  CloudFrontManager,
-  CLOUDFRONT_ALIAS_HOSTED_ZONE_ID,
-} from '../../resources/cloudfront/cloudfront-manager.js';
-import { AcmManager } from '../../resources/acm/acm-manager.js';
-import { Route53Manager, isZoneAuthoritativeForDomain } from '../../resources/route53/route53-manager.js';
-import { ensureGitHubOidcProvider } from '../bluegreen-ec2/bluegreen-ec2-orchestrator.js';
+import type { AwsClientFactory } from '../../aws/clients/client-factory.js';
+import type { ConfigManager } from '../../config/config-manager.js';
+import type { StepTracker } from '../../core/step-tracker.js';
 import { parseGitHubRepoInput } from '../../integrations/github-client.js';
-import { ValidationError, classifyAwsError } from '../../utils/errors.js';
 import { MANAGED_SID_PREFIX } from '../../permissions/policy-generator.js';
-import { StepTracker } from '../../core/step-tracker.js';
+import { AcmManager } from '../../resources/acm/acm-manager.js';
+import {
+  CLOUDFRONT_ALIAS_HOSTED_ZONE_ID,
+  CloudFrontManager,
+} from '../../resources/cloudfront/cloudfront-manager.js';
+import {
+  isZoneAuthoritativeForDomain,
+  Route53Manager,
+} from '../../resources/route53/route53-manager.js';
+import { S3Manager } from '../../resources/s3/s3-manager.js';
+import { classifyAwsError, ValidationError } from '../../utils/errors.js';
+import { ensureGitHubOidcProvider } from '../bluegreen-ec2/bluegreen-ec2-orchestrator.js';
 
 export type FrontendCertificateMode = 'none' | 'existing-us-east-1' | 'request-us-east-1';
 
@@ -47,7 +50,8 @@ export const BUILTIN_REACT_FRONTEND_PRESETS: ReactFrontendPreset[] = [
   {
     id: 'react-frontend-acme',
     label: 'React SPA S3 + CloudFront (Acme Web Template)',
-    description: 'Private S3 + CloudFront OAC + Optional Domain & ACM cert matching frontend/react/.github/workflows/deploy.yml',
+    description:
+      'Private S3 + CloudFront OAC + Optional Domain & ACM cert matching frontend/react/.github/workflows/deploy.yml',
     defaults: {
       appName: 'acme-web-app',
       environment: 'production',
@@ -67,7 +71,8 @@ export const BUILTIN_REACT_FRONTEND_PRESETS: ReactFrontendPreset[] = [
   {
     id: 'react-frontend-no-domain',
     label: 'React SPA S3 + CloudFront (No Custom Domain / Default Cert)',
-    description: 'Private S3 + CloudFront OAC using default *.cloudfront.net domain without custom certificate',
+    description:
+      'Private S3 + CloudFront OAC using default *.cloudfront.net domain without custom certificate',
     defaults: {
       appName: 'my-react-web',
       environment: 'production',
@@ -160,7 +165,9 @@ export async function createGitHubFrontendDeployRole(options: {
   const oidcArn = await ensureGitHubOidcProvider(options.iam);
 
   try {
-    const existing = await options.iam.send(new GetRoleCommand({ RoleName: options.roleName })).catch(() => null);
+    const existing = await options.iam
+      .send(new GetRoleCommand({ RoleName: options.roleName }))
+      .catch(() => null);
     let roleArn = existing?.Role?.Arn;
 
     if (!roleArn) {
@@ -293,7 +300,9 @@ export class ReactFrontendOrchestrator {
         if (config.domain.enabled && config.domain.hostname) {
           if (config.domain.certificateMode === 'existing-us-east-1') {
             if (!config.domain.existingAcmCertArn) {
-              throw new ValidationError('Select an existing us-east-1 ACM certificate or switch Certificate Mode.');
+              throw new ValidationError(
+                'Select an existing us-east-1 ACM certificate or switch Certificate Mode.',
+              );
             }
             const detail = await acmUsEast1.describeCertificate(config.domain.existingAcmCertArn);
             acmUsEast1.validateCertificateForAlb(detail, 'us-east-1');
@@ -308,7 +317,11 @@ export class ReactFrontendOrchestrator {
             if (config.domain.route53HostedZoneId) {
               const zones = await r53Mgr.listHostedZones();
               const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
-              if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
+              if (
+                zone?.Id &&
+                zone.Name &&
+                isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)
+              ) {
                 for (const rec of req.validationRecords) {
                   await r53Mgr.upsertStandardRecord({
                     hostedZoneId: zone.Id,
@@ -375,7 +388,11 @@ export class ReactFrontendOrchestrator {
           if (config.domain.route53HostedZoneId) {
             const zones = await r53Mgr.listHostedZones();
             const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
-            if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
+            if (
+              zone?.Id &&
+              zone.Name &&
+              isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)
+            ) {
               await r53Mgr.upsertAlbAliasRecord({
                 hostedZoneId: zone.Id,
                 hostedZoneName: zone.Name,
@@ -451,7 +468,9 @@ export class ReactFrontendOrchestrator {
         if (config.domain.enabled && config.domain.hostname) {
           if (config.domain.certificateMode === 'existing-us-east-1') {
             if (!config.domain.existingAcmCertArn) {
-              throw new ValidationError('Select an existing us-east-1 ACM certificate or choose No Certificate / Request New.');
+              throw new ValidationError(
+                'Select an existing us-east-1 ACM certificate or choose No Certificate / Request New.',
+              );
             }
             const detail = await acmUsEast1.describeCertificate(config.domain.existingAcmCertArn);
             acmUsEast1.validateCertificateForAlb(detail, 'us-east-1');
@@ -467,7 +486,11 @@ export class ReactFrontendOrchestrator {
             if (config.domain.route53HostedZoneId) {
               const zones = await r53Mgr.listHostedZones();
               const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
-              if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
+              if (
+                zone?.Id &&
+                zone.Name &&
+                isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)
+              ) {
                 for (const rec of req.validationRecords) {
                   await r53Mgr.upsertStandardRecord({
                     hostedZoneId: zone.Id,
@@ -513,7 +536,10 @@ export class ReactFrontendOrchestrator {
           bucketRegion,
           originAccessControlId: oacId,
           aliases: canAttachAliasNow ? [config.domain.hostname!] : undefined,
-          acmCertificateArnUsEast1: canAttachCustomCertFallback(canAttachAliasNow, acmCertificateArn),
+          acmCertificateArnUsEast1: canAttachCustomCertFallback(
+            canAttachAliasNow,
+            acmCertificateArn,
+          ),
           spaRoutingFallback: config.cloudFront.spaRoutingFallback,
         });
 
@@ -568,7 +594,11 @@ export class ReactFrontendOrchestrator {
           if (config.domain.route53HostedZoneId) {
             const zones = await r53Mgr.listHostedZones();
             const zone = zones.find((z) => z.Id === config.domain.route53HostedZoneId);
-            if (zone?.Id && zone.Name && isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)) {
+            if (
+              zone?.Id &&
+              zone.Name &&
+              isZoneAuthoritativeForDomain(zone.Name, config.domain.hostname)
+            ) {
               await r53Mgr.upsertAlbAliasRecord({
                 hostedZoneId: zone.Id,
                 hostedZoneName: zone.Name,
@@ -583,7 +613,8 @@ export class ReactFrontendOrchestrator {
             status = `External DNS: point ${config.domain.hostname} CNAME -> ${cloudFrontDomainName}`;
           }
           if (config.domain.certificateMode === 'none') {
-            status += ' (No ACM certificate attached: CloudFront uses default *.cloudfront.net TLS; attach a us-east-1 ACM cert before serving custom HTTPS CNAME traffic)';
+            status +=
+              ' (No ACM certificate attached: CloudFront uses default *.cloudfront.net TLS; attach a us-east-1 ACM cert before serving custom HTTPS CNAME traffic)';
           } else if (config.domain.certificateMode === 'request-us-east-1') {
             status += ` (us-east-1 ACM cert requested: ${acmCertificateArn}; once ISSUED, add "${config.domain.hostname}" as an Alternate Domain Name on CloudFront)`;
           }
@@ -626,16 +657,33 @@ export class ReactFrontendOrchestrator {
           createdAt: now,
           updatedAt: now,
           resources: [
-            { id: config.s3.bucketName, arn: `arn:aws:s3:::${config.s3.bucketName}`, type: 's3', ownership: config.s3.useExisting ? 'reused-external' : 'application-managed', shared: false, region: bucketRegion },
+            {
+              id: config.s3.bucketName,
+              arn: `arn:aws:s3:::${config.s3.bucketName}`,
+              type: 's3',
+              ownership: config.s3.useExisting ? 'reused-external' : 'application-managed',
+              shared: false,
+              region: bucketRegion,
+            },
             ...(acmCertificateArn
-              ? [{ id: acmCertificateArn, arn: acmCertificateArn, type: 'acm-certificate' as const, ownership: 'application-managed' as const, shared: false, region: 'us-east-1' }]
+              ? [
+                  {
+                    id: acmCertificateArn,
+                    arn: acmCertificateArn,
+                    type: 'acm-certificate' as const,
+                    ownership: 'application-managed' as const,
+                    shared: false,
+                    region: 'us-east-1',
+                  },
+                ]
               : []),
           ],
           endpoints: {
             s3BucketName: config.s3.bucketName,
-            domainUrl: config.domain.enabled && config.domain.hostname
-              ? `https://${config.domain.hostname}`
-              : `https://${cloudFrontDomainName}`,
+            domainUrl:
+              config.domain.enabled && config.domain.hostname
+                ? `https://${config.domain.hostname}`
+                : `https://${cloudFrontDomainName}`,
           },
           tags: {
             Application: config.appName,
@@ -671,7 +719,9 @@ export class ReactFrontendOrchestrator {
       },
       githubVariables: {
         AWS_REGION: config.region,
-        ...(config.github.viteApiBaseUrl ? { VITE_API_BASE_URL: config.github.viteApiBaseUrl } : {}),
+        ...(config.github.viteApiBaseUrl
+          ? { VITE_API_BASE_URL: config.github.viteApiBaseUrl }
+          : {}),
       },
     };
   }

@@ -1,28 +1,35 @@
 import { randomUUID } from 'node:crypto';
 import YAML from 'yaml';
+import { InfrastructureDiscovery } from '../aws/discovery/infrastructure-discovery.js';
+import { CostEstimator } from '../aws/providers/cost-estimator.js';
 import {
-  ApiContext,
-  ApiResponse,
+  type ApplicationBlueprint,
+  applicationBlueprintSchema,
+  type ManagedResourceRef,
+} from '../config/schemas/index.js';
+import { ChangePlanner } from '../core/change-planner.js';
+import { DeletionSafetyEngine } from '../core/deletion-engine.js';
+import {
+  buildBlueprintDependencyGraph,
+  createDeploymentManifest,
+} from '../deployments/stack-planner.js';
+import { SubnetManager } from '../networking/subnet-manager.js';
+import { ChangeSetManager } from '../orchestration/change-set-manager.js';
+import { StackManager } from '../orchestration/stack-manager.js';
+import { generateApplicationStackTemplate } from '../orchestration/templates/application-stack-template.js';
+import { AlbManager } from '../resources/alb/alb-manager.js';
+import { Ec2Manager } from '../resources/ec2/ec2-manager.js';
+import { RdsManager } from '../resources/rds/rds-manager.js';
+import { S3Manager } from '../resources/s3/s3-manager.js';
+import { parseWithSchema } from '../utils/validation.js';
+import {
+  type ApiContext,
+  type ApiResponse,
   assertDestructiveApiConfirmation,
   jsonResponse,
   parseJsonBody,
   runLoggedApiOperation,
 } from './api-helpers.js';
-import { ApplicationBlueprint, ManagedResourceRef, applicationBlueprintSchema } from '../config/schemas/index.js';
-import { buildBlueprintDependencyGraph, createDeploymentManifest } from '../deployments/stack-planner.js';
-import { generateApplicationStackTemplate } from '../orchestration/templates/application-stack-template.js';
-import { CostEstimator } from '../aws/providers/cost-estimator.js';
-import { StackManager } from '../orchestration/stack-manager.js';
-import { ChangeSetManager } from '../orchestration/change-set-manager.js';
-import { SubnetManager } from '../networking/subnet-manager.js';
-import { InfrastructureDiscovery } from '../aws/discovery/infrastructure-discovery.js';
-import { ChangePlanner } from '../core/change-planner.js';
-import { DeletionSafetyEngine } from '../core/deletion-engine.js';
-import { Ec2Manager } from '../resources/ec2/ec2-manager.js';
-import { RdsManager } from '../resources/rds/rds-manager.js';
-import { S3Manager } from '../resources/s3/s3-manager.js';
-import { AlbManager } from '../resources/alb/alb-manager.js';
-import { parseWithSchema } from '../utils/validation.js';
 
 export async function handleOrchestrationApiRoute(
   ctx: ApiContext,
@@ -46,8 +53,15 @@ export async function handleOrchestrationApiRoute(
   }
 
   if (method === 'POST' && path === '/api/session/profile') {
-    const body = parseJsonBody<{ profileName: string; region?: string; allowAccountSwitch?: boolean }>(bodyText);
-    const resolution = await ctx.session.credentialsManager.createProfileProvider(body.profileName, body.region);
+    const body = parseJsonBody<{
+      profileName: string;
+      region?: string;
+      allowAccountSwitch?: boolean;
+    }>(bodyText);
+    const resolution = await ctx.session.credentialsManager.createProfileProvider(
+      body.profileName,
+      body.region,
+    );
     const nextState = await ctx.session.activate(resolution, {
       region: body.region ?? resolution.inferredRegion ?? active.region,
       allowAccountSwitch: Boolean(body.allowAccountSwitch),
@@ -125,7 +139,11 @@ export async function handleOrchestrationApiRoute(
   }
 
   if (method === 'POST' && path === '/api/blueprints/validate') {
-    const body = parseJsonBody<{ blueprint?: unknown; yamlText?: string; existing?: Record<string, unknown> }>(bodyText);
+    const body = parseJsonBody<{
+      blueprint?: unknown;
+      yamlText?: string;
+      existing?: Record<string, unknown>;
+    }>(bodyText);
     const rawObj = body.yamlText ? YAML.parse(body.yamlText) : body.blueprint;
     const validated = parseWithSchema(applicationBlueprintSchema, rawObj, 'application blueprint');
     const existing = (body.existing ?? {}) as Parameters<typeof buildBlueprintDependencyGraph>[1];
@@ -181,8 +199,15 @@ export async function handleOrchestrationApiRoute(
       .listAvailabilityZones()
       .catch(() => [`${bp.application.region}a`, `${bp.application.region}b`]);
 
-    const cfn = generateApplicationStackTemplate({ blueprint: bp, existing, availabilityZones: azs });
-    const stackName = `aws-infra-${bp.application.name}-${bp.application.environment}`.replace(/[^a-zA-Z0-9-]/g, '-');
+    const cfn = generateApplicationStackTemplate({
+      blueprint: bp,
+      existing,
+      availabilityZones: azs,
+    });
+    const stackName = `aws-infra-${bp.application.name}-${bp.application.environment}`.replace(
+      /[^a-zA-Z0-9-]/g,
+      '-',
+    );
     const stackMgr = new StackManager(ctx.clients.cloudFormation(bp.application.region));
     const csMgr = new ChangeSetManager(ctx.clients.cloudFormation(bp.application.region));
 
@@ -266,7 +291,14 @@ export async function handleOrchestrationApiRoute(
       );
 
       const job = tracker.completeJob(`Started ${csType} on ${stackName}`);
-      return jsonResponse(202, { ok: true, stackName, changeSetName: csName, status: 'executing', jobId: job.jobId, job });
+      return jsonResponse(202, {
+        ok: true,
+        stackName,
+        changeSetName: csName,
+        status: 'executing',
+        jobId: job.jobId,
+        job,
+      });
     }
   }
 
@@ -292,7 +324,12 @@ export async function handleOrchestrationApiRoute(
     const body = parseJsonBody<{
       applicationName: string;
       environment: 'development' | 'staging' | 'production' | 'sandbox';
-      resources: Array<{ id: string; arn?: string; name?: string; type: ManagedResourceRef['type'] }>;
+      resources: Array<{
+        id: string;
+        arn?: string;
+        name?: string;
+        type: ManagedResourceRef['type'];
+      }>;
     }>(bodyText);
     const now = new Date().toISOString();
     const manifestPath = ctx.configManager.saveDeployment({
@@ -354,10 +391,15 @@ export async function handleOrchestrationApiRoute(
     for (const res of manifest.resources) {
       let liveStatus = 'TRACKED';
       try {
-        if (res.type === 'ec2') liveStatus = (await ec2Mgr.inspectInstance(res.id)).instance.State?.Name ?? 'unknown';
-        else if (res.type === 'rds') liveStatus = (await rdsMgr.getInstance(res.id))?.DBInstanceStatus ?? 'MISSING';
-        else if (res.type === 's3') liveStatus = `exists (${(await s3Mgr.inspectBucket(res.id)).region})`;
-        else if (res.type === 'alb') liveStatus = (await albMgr.inspectLoadBalancer(res.id)).loadBalancer.State?.Code ?? 'active';
+        if (res.type === 'ec2')
+          liveStatus = (await ec2Mgr.inspectInstance(res.id)).instance.State?.Name ?? 'unknown';
+        else if (res.type === 'rds')
+          liveStatus = (await rdsMgr.getInstance(res.id))?.DBInstanceStatus ?? 'MISSING';
+        else if (res.type === 's3')
+          liveStatus = `exists (${(await s3Mgr.inspectBucket(res.id)).region})`;
+        else if (res.type === 'alb')
+          liveStatus =
+            (await albMgr.inspectLoadBalancer(res.id)).loadBalancer.State?.Code ?? 'active';
       } catch {
         liveStatus = 'MISSING / INACCESSIBLE';
       }

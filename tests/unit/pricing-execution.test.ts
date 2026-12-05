@@ -1,12 +1,12 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PricingProvider } from '../../src/aws/providers/pricing-provider.js';
 import { ConfigManager } from '../../src/config/config-manager.js';
-import { AppLogger } from '../../src/core/logger.js';
+import type { AwsSession } from '../../src/core/aws-session.js';
 import { ExecutionEngine } from '../../src/core/execution-engine.js';
-import { AwsSession } from '../../src/core/aws-session.js';
+import { AppLogger } from '../../src/core/logger.js';
 import { classifyAwsError } from '../../src/utils/errors.js';
 
 describe('Phase 10 Pricing, Audit History & Error Classification', () => {
@@ -39,7 +39,11 @@ describe('Phase 10 Pricing, Audit History & Error Classification', () => {
       })),
     };
     const p1 = new PricingProvider(mockPricingOk as never);
-    const est = await p1.estimateEc2MonthlyCost({ instanceType: 't3.micro', region: 'us-east-1', instanceCount: 2 });
+    const est = await p1.estimateEc2MonthlyCost({
+      instanceType: 't3.micro',
+      region: 'us-east-1',
+      instanceCount: 2,
+    });
     expect(est.source).toBe('aws-pricing-api');
     expect(est.hourlyUsd).toBeCloseTo(0.0208, 4);
     expect(est.monthlyUsd).toBeCloseTo(0.0208 * 730, 2);
@@ -50,7 +54,10 @@ describe('Phase 10 Pricing, Audit History & Error Classification', () => {
       }),
     };
     const p2 = new PricingProvider(mockPricingFail as never);
-    const fallback = await p2.estimateEc2MonthlyCost({ instanceType: 't3.micro', region: 'us-east-1' });
+    const fallback = await p2.estimateEc2MonthlyCost({
+      instanceType: 't3.micro',
+      region: 'us-east-1',
+    });
     expect(fallback.source).toBe('unavailable');
     expect(fallback.monthlyUsd).toBeNull();
   });
@@ -74,21 +81,33 @@ describe('Phase 10 Pricing, Audit History & Error Classification', () => {
       operation: 'CreateRdsDatabase',
       resourceType: 'rds',
       resourceId: 'prod-db',
-      changesSummary: { password: 'plain-text-should-be-redacted', secretArn: 'arn:aws:secretsmanager:x' },
+      changesSummary: {
+        password: 'plain-text-should-be-redacted',
+        secretArn: 'arn:aws:secretsmanager:x',
+      },
       fn: async () => 'ok',
     });
 
     const records = cfg.listOperationHistory({ resourceType: 'rds' });
     expect(records).toHaveLength(1);
     expect(records[0]?.status).toBe('succeeded');
-    expect((records[0]?.changesSummary as Record<string, unknown>)['password']).toBe('[REDACTED]');
-    expect((records[0]?.changesSummary as Record<string, unknown>)['secretArn']).toBe('arn:aws:secretsmanager:x');
+    const summary = (records[0]?.changesSummary ?? {}) as Record<string, unknown>;
+    expect(summary['password']).toBe('[REDACTED]');
+    expect(summary['secretArn']).toBe('arn:aws:secretsmanager:x');
   });
 
   it('classifies AWS permission, throttling, conflict, and not-found errors', () => {
-    expect(classifyAwsError({ name: 'AccessDeniedException', message: 'denied' }).code).toBe('AWS_PERMISSION_ERROR');
-    expect(classifyAwsError({ name: 'ThrottlingException', message: 'slow down' }).code).toBe('AWS_THROTTLING');
-    expect(classifyAwsError({ name: 'BucketAlreadyExists', message: 'taken' }).code).toBe('AWS_CONFLICT');
-    expect(classifyAwsError({ name: 'NoSuchBucket', message: 'missing' }).code).toBe('AWS_NOT_FOUND');
+    expect(classifyAwsError({ name: 'AccessDeniedException', message: 'denied' }).code).toBe(
+      'AWS_PERMISSION_ERROR',
+    );
+    expect(classifyAwsError({ name: 'ThrottlingException', message: 'slow down' }).code).toBe(
+      'AWS_THROTTLING',
+    );
+    expect(classifyAwsError({ name: 'BucketAlreadyExists', message: 'taken' }).code).toBe(
+      'AWS_CONFLICT',
+    );
+    expect(classifyAwsError({ name: 'NoSuchBucket', message: 'missing' }).code).toBe(
+      'AWS_NOT_FOUND',
+    );
   });
 });

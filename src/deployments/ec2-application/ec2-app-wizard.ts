@@ -1,21 +1,24 @@
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showWarning } from '../../cli/display.js';
-import { Ec2Manager, OsFamily } from '../../resources/ec2/ec2-manager.js';
-import { VpcManager } from '../../networking/vpc-manager.js';
-import { SubnetManager } from '../../networking/subnet-manager.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import {
-  SecurityGroupManager,
   buildPresetSecurityGroupRules,
+  SecurityGroupManager,
 } from '../../networking/security-group-manager.js';
-import { AlbManager, suggestNextAvailablePriority } from '../../resources/alb/alb-manager.js';
-import { TargetGroupManager } from '../../resources/target-groups/target-group-manager.js';
-import { AcmManager } from '../../resources/acm/acm-manager.js';
-import { Route53Manager, isZoneAuthoritativeForDomain } from '../../resources/route53/route53-manager.js';
-import { IamManager } from '../../resources/iam/iam-manager.js';
+import { SubnetManager } from '../../networking/subnet-manager.js';
+import { VpcManager } from '../../networking/vpc-manager.js';
 import { APPROVED_EC2_MANAGED_POLICIES } from '../../permissions/permission-presets.js';
+import { AcmManager } from '../../resources/acm/acm-manager.js';
+import { AlbManager, suggestNextAvailablePriority } from '../../resources/alb/alb-manager.js';
+import { Ec2Manager, type OsFamily } from '../../resources/ec2/ec2-manager.js';
+import { IamManager } from '../../resources/iam/iam-manager.js';
 import { selectExistingVpc } from '../../resources/networking/networking-wizard.js';
+import {
+  isZoneAuthoritativeForDomain,
+  Route53Manager,
+} from '../../resources/route53/route53-manager.js';
+import { TargetGroupManager } from '../../resources/target-groups/target-group-manager.js';
 import { domainNameSchema, resourceNameSchema } from '../../utils/validation.js';
 import { createDeploymentManifest } from '../stack-planner.js';
 
@@ -66,9 +69,16 @@ export async function runEc2ApplicationWizard(ctx: AppContext): Promise<void> {
         })
       : await promptText({ message: 'Enter AMI ID:' });
 
-  const instanceType = await promptText({ message: 'EC2 Instance Type:', defaultValue: 't3.micro' });
-  const instanceCount = Number(await promptText({ message: 'Number of EC2 instances:', defaultValue: '2' }));
-  const appPort = Number(await promptText({ message: 'Application listen port:', defaultValue: '80' }));
+  const instanceType = await promptText({
+    message: 'EC2 Instance Type:',
+    defaultValue: 't3.micro',
+  });
+  const instanceCount = Number(
+    await promptText({ message: 'Number of EC2 instances:', defaultValue: '2' }),
+  );
+  const appPort = Number(
+    await promptText({ message: 'Application listen port:', defaultValue: '80' }),
+  );
   const healthCheckPath = await promptText({ message: 'Health check path:', defaultValue: '/' });
 
   // VPC & Subnets
@@ -98,7 +108,10 @@ export async function runEc2ApplicationWizard(ctx: AppContext): Promise<void> {
   if (reuseAlb) {
     const chosen = await promptSelect({
       message: 'Select existing ALB:',
-      options: existingAlbs.map((lb) => ({ value: lb.LoadBalancerArn ?? '', label: `${lb.LoadBalancerName} (${lb.DNSName})` })),
+      options: existingAlbs.map((lb) => ({
+        value: lb.LoadBalancerArn ?? '',
+        label: `${lb.LoadBalancerName} (${lb.DNSName})`,
+      })),
     });
     const lb = existingAlbs.find((l) => l.LoadBalancerArn === chosen)!;
     albArn = lb.LoadBalancerArn!;
@@ -255,13 +268,17 @@ export async function runEc2ApplicationWizard(ctx: AppContext): Promise<void> {
       certs.length > 0
         ? await promptSelect({
             message: 'Select ISSUED ACM Certificate:',
-            options: certs.map((c) => ({ value: c.CertificateArn ?? '', label: c.DomainName ?? '' })),
+            options: certs.map((c) => ({
+              value: c.CertificateArn ?? '',
+              label: c.DomainName ?? '',
+            })),
           })
         : undefined;
 
     if (reuseAlb) {
       const albInfo = await albMgr.inspectLoadBalancer(albArn);
-      const targetListener = albInfo.listeners.find((l) => l.Protocol === 'HTTPS') ?? albInfo.listeners[0];
+      const targetListener =
+        albInfo.listeners.find((l) => l.Protocol === 'HTTPS') ?? albInfo.listeners[0];
       if (targetListener?.ListenerArn) {
         const existingRules = albInfo.rulesByListener[targetListener.ListenerArn] ?? [];
         const priority = suggestNextAvailablePriority(existingRules);
@@ -345,8 +362,20 @@ export async function runEc2ApplicationWizard(ctx: AppContext): Promise<void> {
         shared: false,
         region,
       })),
-      { id: tg.TargetGroupArn!, type: 'target-group', ownership: 'application-managed', shared: false, region },
-      { id: albArn, type: 'alb', ownership: reuseAlb ? 'reused-external' : 'application-managed', shared: reuseAlb, region },
+      {
+        id: tg.TargetGroupArn!,
+        type: 'target-group',
+        ownership: 'application-managed',
+        shared: false,
+        region,
+      },
+      {
+        id: albArn,
+        type: 'alb',
+        ownership: reuseAlb ? 'reused-external' : 'application-managed',
+        shared: reuseAlb,
+        region,
+      },
     ],
     endpoints: { albDnsName, domainUrl },
     status: 'deployed',

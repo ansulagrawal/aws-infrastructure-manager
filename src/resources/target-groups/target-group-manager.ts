@@ -1,16 +1,16 @@
 import {
-  ElasticLoadBalancingV2Client,
-  DescribeTargetGroupsCommand,
   CreateTargetGroupCommand,
-  ModifyTargetGroupCommand,
   DeleteTargetGroupCommand,
-  RegisterTargetsCommand,
   DeregisterTargetsCommand,
+  DescribeTargetGroupsCommand,
   DescribeTargetHealthCommand,
-  TargetGroup,
-  TargetHealthDescription,
+  type ElasticLoadBalancingV2Client,
+  ModifyTargetGroupCommand,
+  RegisterTargetsCommand,
+  type TargetGroup,
+  type TargetHealthDescription,
 } from '@aws-sdk/client-elastic-load-balancing-v2';
-import { ValidationError, classifyAwsError } from '../../utils/errors.js';
+import { classifyAwsError, ValidationError } from '../../utils/errors.js';
 import { toAwsTags } from '../../utils/format.js';
 
 export interface CreateTargetGroupOptions {
@@ -46,7 +46,9 @@ export class TargetGroupManager {
   public async listTargetGroups(loadBalancerArn?: string): Promise<TargetGroup[]> {
     try {
       const res = await this.elbv2.send(
-        new DescribeTargetGroupsCommand(loadBalancerArn ? { LoadBalancerArn: loadBalancerArn } : {}),
+        new DescribeTargetGroupsCommand(
+          loadBalancerArn ? { LoadBalancerArn: loadBalancerArn } : {},
+        ),
       );
       return res.TargetGroups ?? [];
     } catch (error) {

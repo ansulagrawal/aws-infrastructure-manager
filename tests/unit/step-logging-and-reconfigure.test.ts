@@ -1,15 +1,15 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ConfigManager } from '../../src/config/config-manager.js';
-import { AppLogger } from '../../src/core/logger.js';
-import { AwsSession } from '../../src/core/aws-session.js';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
 import { BlueprintManager } from '../../src/config/blueprint-manager.js';
+import { ConfigManager } from '../../src/config/config-manager.js';
+import type { AwsSession } from '../../src/core/aws-session.js';
+import { AppLogger } from '../../src/core/logger.js';
 import { createDashboardRouteHandler } from '../../src/dashboard/server.js';
-import { renderDashboardClientScript } from '../../src/dashboard/ui-app.js';
 import { renderDashboardHtml } from '../../src/dashboard/ui.js';
+import { renderDashboardClientScript } from '../../src/dashboard/ui-app.js';
 
 describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguration', () => {
   let tempDir: string;
@@ -45,9 +45,21 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
       category: 'test',
       stepNames: ['Step One', 'Step Two', 'Step Three'],
     });
-    await okTracker.runStep('Step One', async () => 'a', () => 'done-a');
-    await okTracker.runStep('Step Two', async () => 'b', () => 'done-b');
-    await okTracker.runStep('Step Three', async () => 'c', () => 'done-c');
+    await okTracker.runStep(
+      'Step One',
+      async () => 'a',
+      () => 'done-a',
+    );
+    await okTracker.runStep(
+      'Step Two',
+      async () => 'b',
+      () => 'done-b',
+    );
+    await okTracker.runStep(
+      'Step Three',
+      async () => 'c',
+      () => 'done-c',
+    );
     const doneSnap = okTracker.completeJob('all finished');
 
     expect(doneSnap.status).toBe('completed');
@@ -57,10 +69,18 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
     expect(doneSnap.summaryText).toBe('3/3 completed');
 
     const logs = logger.getRecentLogs({ limit: 50 }).entries.map((e) => e.message);
-    expect(logs.some((m) => m.includes('[STEP 1/3 DONE]') && m.includes('1/3 completed'))).toBe(true);
-    expect(logs.some((m) => m.includes('[STEP 2/3 DONE]') && m.includes('2/3 completed'))).toBe(true);
-    expect(logs.some((m) => m.includes('[STEP 3/3 DONE]') && m.includes('3/3 completed'))).toBe(true);
-    expect(logs.some((m) => m.includes('[JOB DONE]') && m.includes('3/3 completed, 0/3 failed'))).toBe(true);
+    expect(logs.some((m) => m.includes('[STEP 1/3 DONE]') && m.includes('1/3 completed'))).toBe(
+      true,
+    );
+    expect(logs.some((m) => m.includes('[STEP 2/3 DONE]') && m.includes('2/3 completed'))).toBe(
+      true,
+    );
+    expect(logs.some((m) => m.includes('[STEP 3/3 DONE]') && m.includes('3/3 completed'))).toBe(
+      true,
+    );
+    expect(
+      logs.some((m) => m.includes('[JOB DONE]') && m.includes('3/3 completed, 0/3 failed')),
+    ).toBe(true);
 
     // Failure on step 2 of 3
     const failTracker = logger.jobs.createTracker({
@@ -86,7 +106,13 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
     expect(failSnap.steps[2]?.status).toBe('skipped');
 
     const failLogs = logger.getRecentLogs({ level: 'error', limit: 20 }).entries;
-    expect(failLogs.some((e) => e.message.includes('[STEP 2/3 FAILED]') && e.message.includes('1/3 completed, 1/3 failed'))).toBe(true);
+    expect(
+      failLogs.some(
+        (e) =>
+          e.message.includes('[STEP 2/3 FAILED]') &&
+          e.message.includes('1/3 completed, 1/3 failed'),
+      ),
+    ).toBe(true);
   });
 
   it('allows updating logging level, console streaming, and service defaults dynamically at any time via /api/settings', async () => {
@@ -133,31 +159,36 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
 
   it('supports reconfiguring CloudFront domain/cert and Blue/Green routing anytime and streams step progress via /api/jobs/:id', async () => {
     const mockCf = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        const name = cmd.constructor.name;
-        if (name === 'GetDistributionConfigCommand') {
-          return {
-            ETag: 'E123TAG',
-            DistributionConfig: {
-              CallerReference: 'ref-1',
-              Comment: 'old',
-              Enabled: true,
-              DefaultRootObject: 'index.html',
-              Origins: { Quantity: 1, Items: [] },
-              DefaultCacheBehavior: { TargetOriginId: 'orig-1', ViewerProtocolPolicy: 'redirect-to-https' },
-            },
-          };
-        }
-        if (name === 'UpdateDistributionCommand') {
-          return {
-            Distribution: {
-              Id: cmd.input['Id'],
-              DomainName: 'd111111abcdef8.cloudfront.net',
-            },
-          };
-        }
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          const name = cmd.constructor.name;
+          if (name === 'GetDistributionConfigCommand') {
+            return {
+              ETag: 'E123TAG',
+              DistributionConfig: {
+                CallerReference: 'ref-1',
+                Comment: 'old',
+                Enabled: true,
+                DefaultRootObject: 'index.html',
+                Origins: { Quantity: 1, Items: [] },
+                DefaultCacheBehavior: {
+                  TargetOriginId: 'orig-1',
+                  ViewerProtocolPolicy: 'redirect-to-https',
+                },
+              },
+            };
+          }
+          if (name === 'UpdateDistributionCommand') {
+            return {
+              Distribution: {
+                Id: cmd.input['Id'],
+                DomainName: 'd111111abcdef8.cloudfront.net',
+              },
+            };
+          }
+          return {};
+        },
+      ),
     };
 
     const mockAcm = {
@@ -172,18 +203,29 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
     };
 
     const mockElbv2 = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        const name = cmd.constructor.name;
-        if (name === 'ModifyTargetGroupCommand') return { TargetGroups: [{ TargetGroupArn: cmd.input['TargetGroupArn'] }] };
-        if (name === 'RegisterTargetsCommand') return {};
-        if (name === 'ModifyRuleCommand') return { Rules: [{ RuleArn: cmd.input['RuleArn'] }] };
-        if (name === 'DescribeLoadBalancersCommand') {
-          return { LoadBalancers: [{ LoadBalancerArn: 'arn:alb/shared-app-lb', DNSName: 'shared-app-lb.elb.amazonaws.com', CanonicalHostedZoneId: 'ZP1' }] };
-        }
-        if (name === 'DescribeListenersCommand') return { Listeners: [] };
-        if (name === 'DescribeLoadBalancerAttributesCommand') return { Attributes: [] };
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          const name = cmd.constructor.name;
+          if (name === 'ModifyTargetGroupCommand')
+            return { TargetGroups: [{ TargetGroupArn: cmd.input['TargetGroupArn'] }] };
+          if (name === 'RegisterTargetsCommand') return {};
+          if (name === 'ModifyRuleCommand') return { Rules: [{ RuleArn: cmd.input['RuleArn'] }] };
+          if (name === 'DescribeLoadBalancersCommand') {
+            return {
+              LoadBalancers: [
+                {
+                  LoadBalancerArn: 'arn:alb/shared-app-lb',
+                  DNSName: 'shared-app-lb.elb.amazonaws.com',
+                  CanonicalHostedZoneId: 'ZP1',
+                },
+              ],
+            };
+          }
+          if (name === 'DescribeListenersCommand') return { Listeners: [] };
+          if (name === 'DescribeLoadBalancerAttributesCommand') return { Attributes: [] };
+          return {};
+        },
+      ),
     };
 
     const mockR53 = {
@@ -246,7 +288,11 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
 
     const cfJobRes = await handler('GET', '/api/jobs/job-cf-reconf', '');
     expect(cfJobRes.statusCode).toBe(200);
-    const cfJob = JSON.parse(cfJobRes.body).job as { completedCount: number; totalSteps: number; failedCount: number };
+    const cfJob = JSON.parse(cfJobRes.body).job as {
+      completedCount: number;
+      totalSteps: number;
+      failedCount: number;
+    };
     expect(cfJob.completedCount).toBe(3);
     expect(cfJob.totalSteps).toBe(3);
     expect(cfJob.failedCount).toBe(0);
@@ -271,7 +317,10 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
       }),
     );
     expect(bgReconfRes.statusCode).toBe(200);
-    const bgJob = JSON.parse(bgReconfRes.body).job as { completedCount: number; totalSteps: number };
+    const bgJob = JSON.parse(bgReconfRes.body).job as {
+      completedCount: number;
+      totalSteps: number;
+    };
     expect(bgJob.completedCount).toBe(3);
     expect(bgJob.totalSteps).toBe(3);
   });

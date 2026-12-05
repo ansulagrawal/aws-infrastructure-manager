@@ -1,38 +1,45 @@
 import * as p from '@clack/prompts';
 import chalk from 'chalk';
-import { ConfigManager } from '../config/config-manager.js';
-import { BlueprintManager } from '../config/blueprint-manager.js';
-import { AwsSession } from '../core/aws-session.js';
-import { AppLogger } from '../core/logger.js';
-import { ExecutionEngine } from '../core/execution-engine.js';
-import { SafetyConfirmation } from '../core/confirmation.js';
 import { AwsClientFactory } from '../aws/clients/client-factory.js';
-import { printBanner, showError, showInfo, showKeyValue, showSuccess, showTable } from './display.js';
-import { promptConfirm, promptSelect, promptText } from './prompts.js';
-import { runAuthenticationWizard, selectActiveRegionWizard } from './auth-wizard.js';
-import { showMainMenu } from './menu.js';
-import { CancelledError } from '../utils/errors.js';
-import { formatDate } from '../utils/format.js';
-import { runS3Wizard } from '../resources/s3/s3-wizard.js';
-import { runIamWizard } from '../resources/iam/iam-wizard.js';
-import { runNetworkingWizard } from '../resources/networking/networking-wizard.js';
-import { runSecurityGroupWizard } from '../resources/security-groups/sg-wizard.js';
-import { runEc2Wizard } from '../resources/ec2/ec2-wizard.js';
-import { runRdsWizard } from '../resources/rds/rds-wizard.js';
+import { BlueprintManager } from '../config/blueprint-manager.js';
+import { ConfigManager } from '../config/config-manager.js';
+import { AwsSession } from '../core/aws-session.js';
+import { SafetyConfirmation } from '../core/confirmation.js';
+import { ExecutionEngine } from '../core/execution-engine.js';
+import { AppLogger } from '../core/logger.js';
+import { runInfrastructureDeploymentMenu } from '../deployments/application-stack/blueprint-deploy-wizard.js';
 import { runAlbWizard } from '../resources/alb/alb-wizard.js';
-import { runDomainAndSslWizard } from '../resources/route53/domain-ssl-wizard.js';
+import { runCloudFrontWizard } from '../resources/cloudfront/cloudfront-wizard.js';
+import { runCloudWatchLogsWizard } from '../resources/cloudwatch/logs-wizard.js';
+import { runEc2Wizard } from '../resources/ec2/ec2-wizard.js';
 import { runEcrWizard } from '../resources/ecr/ecr-wizard.js';
 import { runEcsWizard } from '../resources/ecs/ecs-wizard.js';
-import { runInfrastructureDeploymentMenu } from '../deployments/application-stack/blueprint-deploy-wizard.js';
-import { runDiscoveryAndImportWizard } from './discovery-wizard.js';
-import { runUpdateInfrastructureWizard } from './update-wizard.js';
-import { runDeleteInfrastructureWizard } from './delete-wizard.js';
-import { runLiveOverviewWizard } from './overview-wizard.js';
-import { runCloudWatchLogsWizard } from '../resources/cloudwatch/logs-wizard.js';
-import { runSecretsAndSsmWizard } from '../resources/secrets-ssm/secrets-ssm-wizard.js';
+import { runIamWizard } from '../resources/iam/iam-wizard.js';
 import { runLambdaWizard } from '../resources/lambda/lambda-wizard.js';
 import { runMessagingWizard } from '../resources/messaging/sqs-sns-wizard.js';
-import { runCloudFrontWizard } from '../resources/cloudfront/cloudfront-wizard.js';
+import { runNetworkingWizard } from '../resources/networking/networking-wizard.js';
+import { runRdsWizard } from '../resources/rds/rds-wizard.js';
+import { runDomainAndSslWizard } from '../resources/route53/domain-ssl-wizard.js';
+import { runS3Wizard } from '../resources/s3/s3-wizard.js';
+import { runSecretsAndSsmWizard } from '../resources/secrets-ssm/secrets-ssm-wizard.js';
+import { runSecurityGroupWizard } from '../resources/security-groups/sg-wizard.js';
+import { CancelledError } from '../utils/errors.js';
+import { formatDate } from '../utils/format.js';
+import { runAuthenticationWizard, selectActiveRegionWizard } from './auth-wizard.js';
+import { runDeleteInfrastructureWizard } from './delete-wizard.js';
+import { runDiscoveryAndImportWizard } from './discovery-wizard.js';
+import {
+  printBanner,
+  showError,
+  showInfo,
+  showKeyValue,
+  showSuccess,
+  showTable,
+} from './display.js';
+import { showMainMenu } from './menu.js';
+import { runLiveOverviewWizard } from './overview-wizard.js';
+import { promptConfirm, promptSelect, promptText } from './prompts.js';
+import { runUpdateInfrastructureWizard } from './update-wizard.js';
 
 export interface AppContext {
   configManager: ConfigManager;
@@ -137,7 +144,9 @@ export class AwsInfrastructureManagerApp {
         showSuccess(`Authenticated automatically as ${state.arn} (Account ${state.accountId})`);
         return;
       } catch {
-        showInfo('Default credentials did not resolve automatically; launching authentication wizard.');
+        showInfo(
+          'Default credentials did not resolve automatically; launching authentication wizard.',
+        );
       }
     }
 
@@ -195,7 +204,10 @@ export class AwsInfrastructureManagerApp {
         { value: 's3', label: 'Amazon S3 (Buckets, Encryption, Policies, Lifecycle)' },
         { value: 'ec2', label: 'Amazon EC2 (Instances, AMIs, EBS, Lifecycle)' },
         { value: 'rds', label: 'Amazon RDS (PostgreSQL, MySQL, Aurora, Secrets)' },
-        { value: 'ecs', label: 'Amazon ECS (Fargate Clusters, Task Defs, Services, Task Debugger)' },
+        {
+          value: 'ecs',
+          label: 'Amazon ECS (Fargate Clusters, Task Defs, Services, Task Debugger)',
+        },
         { value: 'ecr', label: 'Amazon ECR (Container Repositories & Images)' },
         { value: 'lambda', label: 'AWS Lambda (Functions, Env, Test Invoke, Logs, URLs)' },
         { value: 'alb', label: 'Application Load Balancers & Target Groups' },
@@ -323,7 +335,10 @@ export class AwsInfrastructureManagerApp {
         defaultValue: './aws-infra-history-export.yaml',
       });
       const records = this.ctx.configManager.listOperationHistory();
-      this.ctx.configManager.writeYamlSafe(outPath, { exportedAt: new Date().toISOString(), records });
+      this.ctx.configManager.writeYamlSafe(outPath, {
+        exportedAt: new Date().toISOString(),
+        records,
+      });
       showSuccess(`Exported ${records.length} operation records to ${outPath}`);
     }
   }
@@ -369,7 +384,13 @@ export class AwsInfrastructureManagerApp {
       showTable(
         'Shared Infrastructure Resources',
         ['Type', 'Resource ID', 'Name', 'Region', 'Dependents'],
-        shared.map((s) => [s.type, s.resourceId, s.name, s.region, s.dependents.join(', ') || 'none']),
+        shared.map((s) => [
+          s.type,
+          s.resourceId,
+          s.name,
+          s.region,
+          s.dependents.join(', ') || 'none',
+        ]),
       );
     } else if (choice === 'export-bundle') {
       const outPath = await promptText({
@@ -400,7 +421,10 @@ export class AwsInfrastructureManagerApp {
       options: [
         { value: 'region', label: 'Switch active AWS region' },
         { value: 'auth', label: 'Switch AWS profile / re-authenticate' },
-        { value: 'toggle-cost', label: `Toggle cost estimates (currently: ${settings.showCostEstimates})` },
+        {
+          value: 'toggle-cost',
+          label: `Toggle cost estimates (currently: ${settings.showCostEstimates})`,
+        },
         { value: 'back', label: 'Back' },
       ],
     });

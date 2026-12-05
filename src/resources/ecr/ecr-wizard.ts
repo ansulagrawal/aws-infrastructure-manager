@@ -1,10 +1,10 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showSuccess, showTable, showWarning } from '../../cli/display.js';
-import { EcrManager } from './ecr-manager.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import { formatBytes, formatDate } from '../../utils/format.js';
+import { EcrManager } from './ecr-manager.js';
 
 export async function runEcrWizard(ctx: AppContext): Promise<void> {
   const ecrMgr = new EcrManager(ctx.clients.ecr());

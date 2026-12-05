@@ -1,11 +1,17 @@
-import ora, { Ora } from 'ora';
+import ora, { type Ora } from 'ora';
 import { AwsInfraError, CancelledError, classifyAwsError } from '../utils/errors.js';
-import { AppLogger } from './logger.js';
-import { AwsSession } from './aws-session.js';
+import type { AwsSession } from './aws-session.js';
+import type { AppLogger } from './logger.js';
 
 export interface PollOptions<T> {
   label: string;
-  check: () => Promise<{ done: boolean; failed?: boolean; reason?: string; statusText?: string; value?: T }>;
+  check: () => Promise<{
+    done: boolean;
+    failed?: boolean;
+    reason?: string;
+    statusText?: string;
+    value?: T;
+  }>;
   initialDelayMs?: number;
   maxDelayMs?: number;
   timeoutMs?: number;
@@ -41,7 +47,7 @@ export async function pollWithBackoff<T>(options: PollOptions<T>): Promise<T> {
       return res.value as T;
     }
 
-    const delay = Math.min(initialDelay * Math.pow(1.5, attempt), maxDelay);
+    const delay = Math.min(initialDelay * 1.5 ** attempt, maxDelay);
     attempt += 1;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(resolve, delay);
@@ -83,11 +89,15 @@ export class ExecutionEngine {
     fn: (spinner: Ora) => Promise<T>;
   }): Promise<T> {
     const active = this.session.requireActive();
-    const spinner = ora(options.spinnerText ?? `${options.operation} ${options.resourceType}...`).start();
+    const spinner = ora(
+      options.spinnerText ?? `${options.operation} ${options.resourceType}...`,
+    ).start();
 
     try {
       const result = await options.fn(spinner);
-      spinner.succeed(`${options.operation} completed (${options.resourceType}: ${options.resourceId})`);
+      spinner.succeed(
+        `${options.operation} completed (${options.resourceType}: ${options.resourceId})`,
+      );
       this.logger.recordOperation({
         accountId: active.accountId,
         identityArn: active.arn,

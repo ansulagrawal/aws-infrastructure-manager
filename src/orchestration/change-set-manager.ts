@@ -1,13 +1,13 @@
 import {
-  CloudFormationClient,
+  type Change,
+  type CloudFormationClient,
   CreateChangeSetCommand,
+  DeleteChangeSetCommand,
   DescribeChangeSetCommand,
   ExecuteChangeSetCommand,
-  DeleteChangeSetCommand,
-  Change,
 } from '@aws-sdk/client-cloudformation';
-import { classifyAwsError } from '../utils/errors.js';
 import { pollWithBackoff } from '../core/execution-engine.js';
+import { classifyAwsError } from '../utils/errors.js';
 import { toAwsTags } from '../utils/format.js';
 
 export interface ChangeSetPreview {

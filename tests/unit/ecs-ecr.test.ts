@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { EcsManager, validateFargateCpuMemory } from '../../src/resources/ecs/ecs-manager.js';
 import { EcrManager } from '../../src/resources/ecr/ecr-manager.js';
+import { EcsManager, validateFargateCpuMemory } from '../../src/resources/ecs/ecs-manager.js';
 
 describe('Phase 7 ECR & ECS Fargate', () => {
   it('validates Fargate CPU and memory combinations strictly', () => {
@@ -12,17 +12,19 @@ describe('Phase 7 ECR & ECS Fargate', () => {
   it('registers Fargate task definitions using Secrets Manager references without plaintext secrets', async () => {
     let capturedInput: Record<string, unknown> | undefined;
     const mockEcs = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        if (cmd.constructor.name === 'RegisterTaskDefinitionCommand') {
-          capturedInput = cmd.input;
-          return {
-            taskDefinition: {
-              taskDefinitionArn: 'arn:aws:ecs:ap-south-1:123456789012:task-definition/acme-api:1',
-            },
-          };
-        }
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          if (cmd.constructor.name === 'RegisterTaskDefinitionCommand') {
+            capturedInput = cmd.input;
+            return {
+              taskDefinition: {
+                taskDefinitionArn: 'arn:aws:ecs:ap-south-1:123456789012:task-definition/acme-api:1',
+              },
+            };
+          }
+          return {};
+        },
+      ),
     };
     const mockLogs = {
       send: vi.fn(async (cmd: { constructor: { name: string } }) => {

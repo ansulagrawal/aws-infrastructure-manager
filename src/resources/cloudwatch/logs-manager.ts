@@ -1,13 +1,13 @@
 import {
-  CloudWatchLogsClient,
+  type CloudWatchLogsClient,
+  DeleteLogGroupCommand,
   DescribeLogGroupsCommand,
   DescribeLogStreamsCommand,
+  type FilteredLogEvent,
   FilterLogEventsCommand,
+  type LogGroup,
+  type LogStream,
   PutRetentionPolicyCommand,
-  DeleteLogGroupCommand,
-  LogGroup,
-  FilteredLogEvent,
-  LogStream,
 } from '@aws-sdk/client-cloudwatch-logs';
 import { classifyAwsError } from '../../utils/errors.js';
 

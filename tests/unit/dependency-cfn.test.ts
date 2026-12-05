@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { applicationBlueprintSchema } from '../../src/config/schemas/index.js';
 import { DependencyGraph } from '../../src/core/dependency-engine.js';
 import { buildBlueprintDependencyGraph } from '../../src/deployments/stack-planner.js';
 import { generateApplicationStackTemplate } from '../../src/orchestration/templates/application-stack-template.js';
-import { applicationBlueprintSchema } from '../../src/config/schemas/index.js';
 
 describe('Phase 8 Dependency Engine & CloudFormation Orchestration', () => {
   it('computes valid topological creation and reverse deletion order and detects cycles', () => {
@@ -39,8 +39,22 @@ describe('Phase 8 Dependency Engine & CloudFormation Orchestration', () => {
 
     // Cycle detection
     const cyclic = new DependencyGraph();
-    cyclic.addNode({ id: 'a', type: 'vpc', label: 'a', action: 'create', ownership: 'cloudformation-managed', dependsOn: ['b'] });
-    cyclic.addNode({ id: 'b', type: 'subnet', label: 'b', action: 'create', ownership: 'cloudformation-managed', dependsOn: ['a'] });
+    cyclic.addNode({
+      id: 'a',
+      type: 'vpc',
+      label: 'a',
+      action: 'create',
+      ownership: 'cloudformation-managed',
+      dependsOn: ['b'],
+    });
+    cyclic.addNode({
+      id: 'b',
+      type: 'subnet',
+      label: 'b',
+      action: 'create',
+      ownership: 'cloudformation-managed',
+      dependsOn: ['a'],
+    });
     expect(() => cyclic.getCreationOrder()).toThrow(/Circular dependency/);
   });
 
@@ -99,7 +113,10 @@ describe('Phase 8 Dependency Engine & CloudFormation Orchestration', () => {
       },
     });
 
-    const resources = cfn.template['Resources'] as Record<string, { Type: string; DeletionPolicy?: string }>;
+    const resources = cfn.template['Resources'] as Record<
+      string,
+      { Type: string; DeletionPolicy?: string }
+    >;
     expect(resources['AppVpc']?.Type).toBe('AWS::EC2::VPC');
     expect(resources['AppDatabase']?.Type).toBe('AWS::RDS::DBInstance');
     expect(resources['AppDatabase']?.DeletionPolicy).toBe('Snapshot');

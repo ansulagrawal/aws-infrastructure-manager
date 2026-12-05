@@ -1,6 +1,10 @@
 import type { AwsCredentialIdentityProvider } from '@smithy/types';
-import { AuthMethod, CredentialManager, CredentialResolution } from './credential-manager.js';
-import { AccountManager, VerifiedAwsIdentity } from './account-manager.js';
+import { AccountManager, type VerifiedAwsIdentity } from './account-manager.js';
+import {
+  type AuthMethod,
+  CredentialManager,
+  type CredentialResolution,
+} from './credential-manager.js';
 import { RegionManager } from './region-manager.js';
 
 export interface ActiveSessionState {

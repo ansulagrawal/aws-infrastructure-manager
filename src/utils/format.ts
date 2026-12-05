@@ -1,5 +1,5 @@
-import Table from 'cli-table3';
 import chalk from 'chalk';
+import Table from 'cli-table3';
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -23,7 +23,9 @@ export function formatUsd(amount: number | undefined | null): string {
   return `$${amount.toFixed(2)}`;
 }
 
-export function createKeyValueTable(rows: Array<[string, string | number | boolean | undefined]>): string {
+export function createKeyValueTable(
+  rows: Array<[string, string | number | boolean | undefined]>,
+): string {
   const table = new Table({
     style: { head: [], border: ['gray'] },
     wordWrap: true,
@@ -34,7 +36,10 @@ export function createKeyValueTable(rows: Array<[string, string | number | boole
   return table.toString();
 }
 
-export function createListTable(headers: string[], rows: Array<Array<string | number | undefined>>): string {
+export function createListTable(
+  headers: string[],
+  rows: Array<Array<string | number | undefined>>,
+): string {
   const table = new Table({
     head: headers.map((h) => chalk.bold.cyan(h)),
     style: { head: [], border: ['gray'] },
@@ -46,7 +51,9 @@ export function createListTable(headers: string[], rows: Array<Array<string | nu
   return table.toString();
 }
 
-export function normalizeTags(tags?: Array<{ Key?: string; Value?: string }>): Record<string, string> {
+export function normalizeTags(
+  tags?: Array<{ Key?: string; Value?: string }>,
+): Record<string, string> {
   const result: Record<string, string> = {};
   if (!tags) return result;
   for (const tag of tags) {

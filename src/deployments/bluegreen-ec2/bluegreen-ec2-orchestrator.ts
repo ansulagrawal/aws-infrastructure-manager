@@ -1,25 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import {
-  IAMClient,
-  ListOpenIDConnectProvidersCommand,
   CreateOpenIDConnectProviderCommand,
   CreateRoleCommand,
-  PutRolePolicyCommand,
   GetRoleCommand,
+  type IAMClient,
+  ListOpenIDConnectProvidersCommand,
+  PutRolePolicyCommand,
 } from '@aws-sdk/client-iam';
-import { AwsClientFactory } from '../../aws/clients/client-factory.js';
-import { ConfigManager } from '../../config/config-manager.js';
-import { EcrManager } from '../../resources/ecr/ecr-manager.js';
-import { Ec2Manager, OsFamily } from '../../resources/ec2/ec2-manager.js';
-import { SecurityGroupManager } from '../../networking/security-group-manager.js';
-import { AlbManager, suggestNextAvailablePriority } from '../../resources/alb/alb-manager.js';
-import { TargetGroupManager } from '../../resources/target-groups/target-group-manager.js';
-import { Route53Manager, isZoneAuthoritativeForDomain } from '../../resources/route53/route53-manager.js';
-import { IamManager } from '../../resources/iam/iam-manager.js';
-import { APPROVED_EC2_MANAGED_POLICIES } from '../../permissions/permission-presets.js';
+import type { AwsClientFactory } from '../../aws/clients/client-factory.js';
+import type { ConfigManager } from '../../config/config-manager.js';
+import type { StepTracker } from '../../core/step-tracker.js';
 import { parseGitHubRepoInput } from '../../integrations/github-client.js';
-import { ValidationError, classifyAwsError } from '../../utils/errors.js';
-import { StepTracker } from '../../core/step-tracker.js';
+import { SecurityGroupManager } from '../../networking/security-group-manager.js';
+import { APPROVED_EC2_MANAGED_POLICIES } from '../../permissions/permission-presets.js';
+import { AlbManager, suggestNextAvailablePriority } from '../../resources/alb/alb-manager.js';
+import { Ec2Manager, type OsFamily } from '../../resources/ec2/ec2-manager.js';
+import { EcrManager } from '../../resources/ecr/ecr-manager.js';
+import { IamManager } from '../../resources/iam/iam-manager.js';
+import {
+  isZoneAuthoritativeForDomain,
+  Route53Manager,
+} from '../../resources/route53/route53-manager.js';
+import { TargetGroupManager } from '../../resources/target-groups/target-group-manager.js';
+import { classifyAwsError, ValidationError } from '../../utils/errors.js';
 
 export interface BlueGreenEc2TemplateConfig {
   templateId: string;
@@ -199,7 +202,8 @@ export const BUILTIN_BLUEGREEN_PRESETS: Array<{
   {
     id: 'python-bluegreen',
     label: 'Python Blue/Green EC2 + ECR + ALB Template',
-    description: 'Reusable template matching backend/python/.github/workflows/deploy.yml (port 8000)',
+    description:
+      'Reusable template matching backend/python/.github/workflows/deploy.yml (port 8000)',
     defaults: {
       appName: 'my-python-api',
       domainName: 'python-api.example.com',
@@ -286,7 +290,9 @@ export async function createLeastPrivilegeGitHubDeployRole(options: {
   const oidcArn = await ensureGitHubOidcProvider(options.iam);
 
   try {
-    const existing = await options.iam.send(new GetRoleCommand({ RoleName: options.roleName })).catch(() => null);
+    const existing = await options.iam
+      .send(new GetRoleCommand({ RoleName: options.roleName }))
+      .catch(() => null);
     let roleArn = existing?.Role?.Arn;
 
     if (!roleArn) {
@@ -455,8 +461,12 @@ export class BlueGreenEc2Orchestrator {
       tracker,
       'Update Blue & Green Target Group Health Checks',
       async () => {
-        await tgMgr.updateHealthCheck(config.blueTargetGroupArn, { healthCheckPath: config.healthCheckPath });
-        await tgMgr.updateHealthCheck(config.greenTargetGroupArn, { healthCheckPath: config.healthCheckPath });
+        await tgMgr.updateHealthCheck(config.blueTargetGroupArn, {
+          healthCheckPath: config.healthCheckPath,
+        });
+        await tgMgr.updateHealthCheck(config.greenTargetGroupArn, {
+          healthCheckPath: config.healthCheckPath,
+        });
         if (config.ec2InstanceId) {
           await tgMgr.registerTargets(config.blueTargetGroupArn, [
             { id: config.ec2InstanceId, port: config.bluePort ?? 5001 },
@@ -542,11 +552,15 @@ export class BlueGreenEc2Orchestrator {
         }
         const sgIds = lb.SecurityGroups ?? [];
         if (sgIds.length === 0) {
-          throw new ValidationError(`Shared ALB ${lb.LoadBalancerName} has no attached Security Groups.`);
+          throw new ValidationError(
+            `Shared ALB ${lb.LoadBalancerName} has no attached Security Groups.`,
+          );
         }
         const targetListener = info.listeners.find((l) => l.ListenerArn === config.listenerArn);
         if (!targetListener) {
-          throw new ValidationError(`Listener ${config.listenerArn} was not found on ALB ${lb.LoadBalancerName}.`);
+          throw new ValidationError(
+            `Listener ${config.listenerArn} was not found on ALB ${lb.LoadBalancerName}.`,
+          );
         }
         return { albInfo: info, alb: lb, vpcId: vId, albSgIds: sgIds };
       },
@@ -787,7 +801,10 @@ export class BlueGreenEc2Orchestrator {
       async () => {
         let roleArn = config.github.existingAwsRoleArn ?? '';
         if (config.github.createOidcRole || !roleArn) {
-          const ghRoleName = `${config.appName}-${config.environment}-github-deploy-role`.slice(0, 64);
+          const ghRoleName = `${config.appName}-${config.environment}-github-deploy-role`.slice(
+            0,
+            64,
+          );
           roleArn = await createLeastPrivilegeGitHubDeployRole({
             iam: this.clients.iam(),
             accountId: config.accountId,
@@ -827,13 +844,59 @@ export class BlueGreenEc2Orchestrator {
           createdAt: now,
           updatedAt: now,
           resources: [
-            { id: ec2InstanceId, type: 'ec2', ownership: 'application-managed', shared: false, region },
-            { id: ecrRepo.repositoryName ?? config.ecr.repositoryName, arn: ecrRepo.repositoryArn, type: 'ecr', ownership: 'application-managed', shared: false, region },
-            { id: sgId, type: 'security-group', ownership: 'application-managed', shared: false, region },
-            { id: blueTgArn, type: 'target-group', name: blueTgName, ownership: 'application-managed', shared: false, region },
-            { id: greenTgArn, type: 'target-group', name: greenTgName, ownership: 'application-managed', shared: false, region },
-            { id: listenerRuleArn, type: 'listener-rule', ownership: 'application-managed', shared: false, region },
-            { id: config.albArn, type: 'alb', name: alb.LoadBalancerName, ownership: 'reused-external', shared: true, region },
+            {
+              id: ec2InstanceId,
+              type: 'ec2',
+              ownership: 'application-managed',
+              shared: false,
+              region,
+            },
+            {
+              id: ecrRepo.repositoryName ?? config.ecr.repositoryName,
+              arn: ecrRepo.repositoryArn,
+              type: 'ecr',
+              ownership: 'application-managed',
+              shared: false,
+              region,
+            },
+            {
+              id: sgId,
+              type: 'security-group',
+              ownership: 'application-managed',
+              shared: false,
+              region,
+            },
+            {
+              id: blueTgArn,
+              type: 'target-group',
+              name: blueTgName,
+              ownership: 'application-managed',
+              shared: false,
+              region,
+            },
+            {
+              id: greenTgArn,
+              type: 'target-group',
+              name: greenTgName,
+              ownership: 'application-managed',
+              shared: false,
+              region,
+            },
+            {
+              id: listenerRuleArn,
+              type: 'listener-rule',
+              ownership: 'application-managed',
+              shared: false,
+              region,
+            },
+            {
+              id: config.albArn,
+              type: 'alb',
+              name: alb.LoadBalancerName,
+              ownership: 'reused-external',
+              shared: true,
+              region,
+            },
           ],
           endpoints: {
             albDnsName: alb.DNSName,

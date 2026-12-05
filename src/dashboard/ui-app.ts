@@ -324,7 +324,7 @@ function applyBgPreset() {
   const domain = d.domainName || '';
   const r53Sel = document.getElementById('bg-r53');
   for (const opt of r53Sel.options) {
-    const zName = opt.textContent.replace(/\.$/, '');
+    const zName = opt.textContent.replace(/.$/, '');
     if (zName && (domain === zName || domain.endsWith('.' + zName))) {
       r53Sel.value = opt.value;
       break;
@@ -820,7 +820,7 @@ function applyRfPreset() {
   const r53Sel = document.getElementById('rf-r53');
   r53Sel.value = '';
   for (const opt of r53Sel.options) {
-    const zName = opt.textContent.replace(/\.$/, '');
+    const zName = opt.textContent.replace(/.$/, '');
     if (zName && (domain === zName || domain.endsWith('.' + zName))) {
       r53Sel.value = opt.value;
       break;

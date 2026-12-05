@@ -1,21 +1,21 @@
 import {
-  IAMClient,
-  CreateRoleCommand,
-  CreateInstanceProfileCommand,
   AddRoleToInstanceProfileCommand,
   AttachRolePolicyCommand,
-  PutRolePolicyCommand,
-  PutUserPolicyCommand,
-  PutGroupPolicyCommand,
+  CreateInstanceProfileCommand,
+  CreateRoleCommand,
+  GetGroupPolicyCommand,
   GetRoleCommand,
   GetRolePolicyCommand,
   GetUserPolicyCommand,
-  GetGroupPolicyCommand,
-  Role,
+  type IAMClient,
+  PutGroupPolicyCommand,
+  PutRolePolicyCommand,
+  PutUserPolicyCommand,
+  type Role,
 } from '@aws-sdk/client-iam';
+import type { IamPolicyDocument } from '../../permissions/policy-generator.js';
+import { mergePolicyDocuments, type PolicyMergeResult } from '../../permissions/policy-merger.js';
 import { classifyAwsError } from '../../utils/errors.js';
-import { IamPolicyDocument } from '../../permissions/policy-generator.js';
-import { mergePolicyDocuments, PolicyMergeResult } from '../../permissions/policy-merger.js';
 import { toAwsTags } from '../../utils/format.js';
 
 export class IamManager {
@@ -118,21 +118,30 @@ export class IamManager {
     try {
       if (options.principalKind === 'role') {
         const res = await this.iam.send(
-          new GetRolePolicyCommand({ RoleName: options.principalName, PolicyName: options.policyName }),
+          new GetRolePolicyCommand({
+            RoleName: options.principalName,
+            PolicyName: options.policyName,
+          }),
         );
         if (res.PolicyDocument) {
           existingDoc = JSON.parse(decodeURIComponent(res.PolicyDocument)) as IamPolicyDocument;
         }
       } else if (options.principalKind === 'user') {
         const res = await this.iam.send(
-          new GetUserPolicyCommand({ UserName: options.principalName, PolicyName: options.policyName }),
+          new GetUserPolicyCommand({
+            UserName: options.principalName,
+            PolicyName: options.policyName,
+          }),
         );
         if (res.PolicyDocument) {
           existingDoc = JSON.parse(decodeURIComponent(res.PolicyDocument)) as IamPolicyDocument;
         }
       } else {
         const res = await this.iam.send(
-          new GetGroupPolicyCommand({ GroupName: options.principalName, PolicyName: options.policyName }),
+          new GetGroupPolicyCommand({
+            GroupName: options.principalName,
+            PolicyName: options.policyName,
+          }),
         );
         if (res.PolicyDocument) {
           existingDoc = JSON.parse(decodeURIComponent(res.PolicyDocument)) as IamPolicyDocument;

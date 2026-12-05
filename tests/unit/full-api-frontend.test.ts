@@ -1,12 +1,12 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ConfigManager } from '../../src/config/config-manager.js';
-import { BlueprintManager } from '../../src/config/blueprint-manager.js';
-import { AppLogger } from '../../src/core/logger.js';
-import { AwsSession } from '../../src/core/aws-session.js';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
+import { BlueprintManager } from '../../src/config/blueprint-manager.js';
+import { ConfigManager } from '../../src/config/config-manager.js';
+import { AwsSession } from '../../src/core/aws-session.js';
+import { AppLogger } from '../../src/core/logger.js';
 import { createDashboardRouteHandler } from '../../src/dashboard/server.js';
 import { renderDashboardClientScript } from '../../src/dashboard/ui-app.js';
 
@@ -54,10 +54,13 @@ describe('Full-Fledged Local Backend API & Frontend SPA', () => {
 
     const mockS3 = {
       send: vi.fn(async (cmd: { constructor: { name: string } }) => {
-        if (cmd.constructor.name === 'ListBucketsCommand') return { Buckets: [{ Name: 'demo-bucket' }] };
-        if (cmd.constructor.name === 'GetBucketLocationCommand') return { LocationConstraint: 'ap-south-1' };
+        if (cmd.constructor.name === 'ListBucketsCommand')
+          return { Buckets: [{ Name: 'demo-bucket' }] };
+        if (cmd.constructor.name === 'GetBucketLocationCommand')
+          return { LocationConstraint: 'ap-south-1' };
         if (cmd.constructor.name === 'ListObjectsV2Command') return { KeyCount: 0, Contents: [] };
-        if (cmd.constructor.name === 'ListObjectVersionsCommand') return { Versions: [], DeleteMarkers: [] };
+        if (cmd.constructor.name === 'ListObjectVersionsCommand')
+          return { Versions: [], DeleteMarkers: [] };
         return {};
       }),
     };
@@ -139,7 +142,11 @@ describe('Full-Fledged Local Backend API & Frontend SPA', () => {
       JSON.stringify({
         blueprint: {
           application: { name: 'orders-api', environment: 'staging', region: 'ap-south-1' },
-          network: { useExistingVpc: false, preset: 'simple', alb: { enabled: true, scheme: 'internet-facing' } },
+          network: {
+            useExistingVpc: false,
+            preset: 'simple',
+            alb: { enabled: true, scheme: 'internet-facing' },
+          },
           compute: {
             type: 'ecs-fargate',
             image: { repository: 'orders-api', tag: 'latest' },
@@ -152,12 +159,19 @@ describe('Full-Fledged Local Backend API & Frontend SPA', () => {
       }),
     );
     expect(bpValidation.statusCode).toBe(200);
-    const valJson = JSON.parse(bpValidation.body) as { dependencyNodes: unknown[]; templatePreview: Record<string, unknown> };
+    const valJson = JSON.parse(bpValidation.body) as {
+      dependencyNodes: unknown[];
+      templatePreview: Record<string, unknown>;
+    };
     expect(valJson.dependencyNodes.length).toBeGreaterThan(3);
     expect(valJson.templatePreview['Resources']).toBeDefined();
 
     // Lambda invoke
-    const inv = await handle('POST', '/api/lambda/functions/my-fn/invoke', JSON.stringify({ payload: '{"x":1}' }));
+    const inv = await handle(
+      'POST',
+      '/api/lambda/functions/my-fn/invoke',
+      JSON.stringify({ payload: '{"x":1}' }),
+    );
     expect(inv.statusCode).toBe(200);
     expect(JSON.parse(inv.body).payload).toBe('{"ok":true}');
 

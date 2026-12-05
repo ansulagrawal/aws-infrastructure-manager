@@ -1,27 +1,37 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import { CostEstimator } from '../../aws/providers/cost-estimator.js';
+import { PricingProvider } from '../../aws/providers/pricing-provider.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
-import { ApplicationBlueprint, ManagedResourceRef } from '../../config/schemas/index.js';
-import { buildBlueprintDependencyGraph, createDeploymentManifest } from '../stack-planner.js';
-import { generateApplicationStackTemplate, StackTemplateInput } from '../../orchestration/templates/application-stack-template.js';
-import { StackManager } from '../../orchestration/stack-manager.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { ApplicationBlueprint, ManagedResourceRef } from '../../config/schemas/index.js';
+import { SubnetManager } from '../../networking/subnet-manager.js';
+import { VpcManager } from '../../networking/vpc-manager.js';
 import { ChangeSetManager } from '../../orchestration/change-set-manager.js';
 import { DeploymentMonitor } from '../../orchestration/deployment-monitor.js';
-import { VpcManager } from '../../networking/vpc-manager.js';
-import { SubnetManager } from '../../networking/subnet-manager.js';
-import { EcsManager, FARGATE_CPU_MEMORY_MATRIX } from '../../resources/ecs/ecs-manager.js';
-import { EcrManager } from '../../resources/ecr/ecr-manager.js';
-import { AlbManager } from '../../resources/alb/alb-manager.js';
+import { StackManager } from '../../orchestration/stack-manager.js';
+import {
+  generateApplicationStackTemplate,
+  type StackTemplateInput,
+} from '../../orchestration/templates/application-stack-template.js';
 import { AcmManager } from '../../resources/acm/acm-manager.js';
-import { Route53Manager, isZoneAuthoritativeForDomain } from '../../resources/route53/route53-manager.js';
-import { RdsManager, SupportedRdsEngine } from '../../resources/rds/rds-manager.js';
+import { AlbManager } from '../../resources/alb/alb-manager.js';
+import { EcrManager } from '../../resources/ecr/ecr-manager.js';
+import { EcsManager, FARGATE_CPU_MEMORY_MATRIX } from '../../resources/ecs/ecs-manager.js';
+import { RdsManager, type SupportedRdsEngine } from '../../resources/rds/rds-manager.js';
+import {
+  isZoneAuthoritativeForDomain,
+  Route53Manager,
+} from '../../resources/route53/route53-manager.js';
 import { S3Manager } from '../../resources/s3/s3-manager.js';
-import { PricingProvider } from '../../aws/providers/pricing-provider.js';
-import { CostEstimator } from '../../aws/providers/cost-estimator.js';
-import { domainNameSchema, resourceNameSchema, s3BucketNameSchema } from '../../utils/validation.js';
 import { formatUsd } from '../../utils/format.js';
+import {
+  domainNameSchema,
+  resourceNameSchema,
+  s3BucketNameSchema,
+} from '../../utils/validation.js';
+import { buildBlueprintDependencyGraph, createDeploymentManifest } from '../stack-planner.js';
 
 export async function runContainerApplicationWizard(ctx: AppContext): Promise<void> {
   const active = ctx.session.requireActive();
@@ -68,7 +78,10 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
     options: [
       { value: 'existing-ecr', label: 'Reuse existing ECR repository' },
       { value: 'new-ecr', label: 'Create new ECR repository' },
-      { value: 'external', label: 'Use external container image URI (e.g. Docker Hub / GHCR / public ECR)' },
+      {
+        value: 'external',
+        label: 'Use external container image URI (e.g. Docker Hub / GHCR / public ECR)',
+      },
     ],
   });
 
@@ -82,7 +95,11 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
     if (repos.length > 0) {
       const chosen = await promptSelect({
         message: 'Select existing ECR repository:',
-        options: repos.map((r) => ({ value: r.repositoryName ?? '', label: r.repositoryName ?? '', hint: r.repositoryUri })),
+        options: repos.map((r) => ({
+          value: r.repositoryName ?? '',
+          label: r.repositoryName ?? '',
+          hint: r.repositoryUri,
+        })),
       });
       ecrRepoName = chosen;
       ecrRepoUri = repos.find((r) => r.repositoryName === chosen)?.repositoryUri;
@@ -99,12 +116,20 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
     });
   }
 
-  const containerPort = Number(await promptText({ message: 'Container port:', defaultValue: '3000' }));
-  const healthCheckPath = await promptText({ message: 'ALB health check path:', defaultValue: '/health' });
+  const containerPort = Number(
+    await promptText({ message: 'Container port:', defaultValue: '3000' }),
+  );
+  const healthCheckPath = await promptText({
+    message: 'ALB health check path:',
+    defaultValue: '/health',
+  });
   const cpu = Number(
     await promptSelect({
       message: 'Fargate CPU:',
-      options: Object.keys(FARGATE_CPU_MEMORY_MATRIX).map((c) => ({ value: c, label: `${c} (${Number(c) / 1024} vCPU)` })),
+      options: Object.keys(FARGATE_CPU_MEMORY_MATRIX).map((c) => ({
+        value: c,
+        label: `${c} (${Number(c) / 1024} vCPU)`,
+      })),
       initialValue: '512',
     }),
   );
@@ -116,14 +141,22 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
       initialValue: String(memOpts[0]),
     }),
   );
-  const desiredCount = Number(await promptText({ message: 'Desired task count:', defaultValue: environment === 'production' ? '2' : '1' }));
+  const desiredCount = Number(
+    await promptText({
+      message: 'Desired task count:',
+      defaultValue: environment === 'production' ? '2' : '1',
+    }),
+  );
 
   // 3. Networking (Reuse existing VPC or create new)
   const existing: NonNullable<StackTemplateInput['existing']> = {};
   const vpcs = await vpcMgr.listVpcs();
   const useExistingVpc =
     vpcs.length > 0 &&
-    (await promptConfirm('Reuse an existing VPC? (No = create new isolated VPC with public/private subnets)', false));
+    (await promptConfirm(
+      'Reuse an existing VPC? (No = create new isolated VPC with public/private subnets)',
+      false,
+    ));
 
   let publicSubnetIds: string[] | undefined;
   let privateAppSubnetIds: string[] | undefined;
@@ -132,7 +165,10 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
   if (useExistingVpc) {
     const vpcId = await promptSelect({
       message: 'Select existing VPC:',
-      options: vpcs.map((v) => ({ value: v.vpcId, label: `${v.vpcId} (${v.name ?? v.cidrBlock})` })),
+      options: vpcs.map((v) => ({
+        value: v.vpcId,
+        label: `${v.vpcId} (${v.name ?? v.cidrBlock})`,
+      })),
     });
     existing.vpcId = vpcId;
     const subs = await subnetMgr.listSubnets(vpcId);
@@ -173,7 +209,10 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
     if (useExistingAlb) {
       const albArn = await promptSelect({
         message: 'Select existing ALB:',
-        options: existingAlbs.map((lb) => ({ value: lb.LoadBalancerArn ?? '', label: `${lb.LoadBalancerName} (${lb.DNSName})` })),
+        options: existingAlbs.map((lb) => ({
+          value: lb.LoadBalancerArn ?? '',
+          label: `${lb.LoadBalancerName} (${lb.DNSName})`,
+        })),
       });
       const alb = existingAlbs.find((lb) => lb.LoadBalancerArn === albArn)!;
       existing.albArn = alb.LoadBalancerArn;
@@ -190,7 +229,10 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
       });
     }
 
-    domainEnabled = await promptConfirm('Map a custom domain / subdomain (e.g. api.example.com)?', false);
+    domainEnabled = await promptConfirm(
+      'Map a custom domain / subdomain (e.g. api.example.com)?',
+      false,
+    );
     if (domainEnabled) {
       hostname = await promptText({
         message: 'Hostname (e.g. api.example.com):',
@@ -213,13 +255,21 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
       enableHttps = await promptConfirm('Configure HTTPS :443 with an ACM SSL Certificate?', true);
       if (enableHttps) {
         const certs = (await acmMgr.listCertificates()).filter((c) => c.Status === 'ISSUED');
-        if (certs.length > 0 && (await promptConfirm('Select an existing ISSUED ACM certificate?', true))) {
+        if (
+          certs.length > 0 &&
+          (await promptConfirm('Select an existing ISSUED ACM certificate?', true))
+        ) {
           existing.acmCertificateArn = await promptSelect({
             message: 'Select ACM Certificate:',
-            options: certs.map((c) => ({ value: c.CertificateArn ?? '', label: `${c.DomainName} (${c.CertificateArn})` })),
+            options: certs.map((c) => ({
+              value: c.CertificateArn ?? '',
+              label: `${c.DomainName} (${c.CertificateArn})`,
+            })),
           });
         } else {
-          showWarning('No ISSUED ACM certificate selected; HTTP :80 listener will be created so deployment does not fail waiting on DNS propagation. You can request/attach an ACM cert via Domains & SSL.');
+          showWarning(
+            'No ISSUED ACM certificate selected; HTTP :80 listener will be created so deployment does not fail waiting on DNS propagation. You can request/attach an ACM cert via Domains & SSL.',
+          );
           enableHttps = false;
         }
       }
@@ -236,11 +286,15 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
   if (enableDb) {
     const existingDbs = await rdsMgr.listInstances();
     useExistingDb =
-      existingDbs.length > 0 && (await promptConfirm('Connect to an existing RDS instance?', false));
+      existingDbs.length > 0 &&
+      (await promptConfirm('Connect to an existing RDS instance?', false));
     if (useExistingDb) {
       const dbId = await promptSelect({
         message: 'Select existing RDS instance:',
-        options: existingDbs.map((d) => ({ value: d.DBInstanceIdentifier ?? '', label: `${d.DBInstanceIdentifier} (${d.Engine})` })),
+        options: existingDbs.map((d) => ({
+          value: d.DBInstanceIdentifier ?? '',
+          label: `${d.DBInstanceIdentifier} (${d.Engine})`,
+        })),
       });
       const db = existingDbs.find((d) => d.DBInstanceIdentifier === dbId)!;
       existing.rdsEndpoint = db.Endpoint?.Address;
@@ -305,7 +359,12 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
             listeners: enableHttps
               ? [
                   { port: 80, protocol: 'HTTP', action: 'redirect-https' },
-                  { port: 443, protocol: 'HTTPS', action: 'forward', certificate: existing.acmCertificateArn },
+                  {
+                    port: 443,
+                    protocol: 'HTTPS',
+                    action: 'forward',
+                    certificate: existing.acmCertificateArn,
+                  },
                 ]
               : [{ port: 80, protocol: 'HTTP', action: 'forward' }],
             domain: domainEnabled
@@ -413,7 +472,9 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
   const csType = existingStack ? 'UPDATE' : 'CREATE';
   const changeSetName = `cs-${Date.now()}`;
 
-  const previewSpinner = ora(`Creating CloudFormation Change Set (${csType}) for ${stackName}...`).start();
+  const previewSpinner = ora(
+    `Creating CloudFormation Change Set (${csType}) for ${stackName}...`,
+  ).start();
   const preview = await csMgr.createAndDescribeChangeSet({
     stackName,
     changeSetName,
@@ -443,7 +504,7 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
   // Save blueprint locally before executing
   ctx.blueprintManager.saveApplicationBlueprint(appName, blueprint);
 
-  let finalStack;
+  let finalStack: Awaited<ReturnType<typeof monitor.waitForStackCompletion>>;
   try {
     finalStack = await ctx.executor.execute({
       operation: csType === 'CREATE' ? 'DeployApplicationStack' : 'UpdateApplicationStack',
@@ -543,7 +604,11 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
     ['Stack Name', stackName],
     ['Stack Status', finalStack?.StackStatus],
     ['ALB DNS Name', manifest.endpoints.albDnsName ?? '-'],
-    ['Domain URL', manifest.endpoints.domainUrl ?? (hostname ? `Configure external DNS CNAME -> ${manifest.endpoints.albDnsName}` : '-')],
+    [
+      'Domain URL',
+      manifest.endpoints.domainUrl ??
+        (hostname ? `Configure external DNS CNAME -> ${manifest.endpoints.albDnsName}` : '-'),
+    ],
     ['RDS Endpoint', manifest.endpoints.rdsEndpoint ?? '-'],
     ['ECR Repo URI', manifest.endpoints.ecrRepositoryUri ?? '-'],
     ['S3 Bucket', manifest.endpoints.s3BucketName ?? '-'],

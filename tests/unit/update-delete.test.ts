@@ -1,10 +1,10 @@
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ConfigManager } from '../../src/config/config-manager.js';
 import { ChangePlanner } from '../../src/core/change-planner.js';
 import { DeletionSafetyEngine } from '../../src/core/deletion-engine.js';
-import { ConfigManager } from '../../src/config/config-manager.js';
 
 describe('Phase 9 Update Planner & Safe Deletion', () => {
   let tempDir: string;
@@ -84,14 +84,35 @@ describe('Phase 9 Update Planner & Safe Deletion', () => {
       endpoints: {},
       tags: {},
       resources: [
-        { id: 'vpc-shared-1', type: 'vpc', ownership: 'reused-external', shared: true, region: 'ap-south-1' },
-        { id: 'acme-api-service', type: 'ecs-service', ownership: 'cloudformation-managed', shared: false, region: 'ap-south-1' },
-        { id: 'acme-api-db', type: 'rds', ownership: 'cloudformation-managed', shared: false, region: 'ap-south-1' },
+        {
+          id: 'vpc-shared-1',
+          type: 'vpc',
+          ownership: 'reused-external',
+          shared: true,
+          region: 'ap-south-1',
+        },
+        {
+          id: 'acme-api-service',
+          type: 'ecs-service',
+          ownership: 'cloudformation-managed',
+          shared: false,
+          region: 'ap-south-1',
+        },
+        {
+          id: 'acme-api-db',
+          type: 'rds',
+          ownership: 'cloudformation-managed',
+          shared: false,
+          region: 'ap-south-1',
+        },
       ],
     });
 
     expect(analysis.sharedResourcesToRetain.map((r) => r.resource.id)).toEqual(['vpc-shared-1']);
     expect(analysis.statefulResources.map((r) => r.id)).toEqual(['acme-api-db']);
-    expect(analysis.deletableResources.map((r) => r.id)).toEqual(['acme-api-service', 'acme-api-db']);
+    expect(analysis.deletableResources.map((r) => r.id)).toEqual([
+      'acme-api-service',
+      'acme-api-db',
+    ]);
   });
 });

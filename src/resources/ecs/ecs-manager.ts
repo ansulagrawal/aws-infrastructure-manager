@@ -1,40 +1,40 @@
 import {
-  ECSClient,
-  ListClustersCommand,
-  DescribeClustersCommand,
-  CreateClusterCommand,
-  DeleteClusterCommand,
-  ListServicesCommand,
-  DescribeServicesCommand,
-  CreateServiceCommand,
-  UpdateServiceCommand,
-  DeleteServiceCommand,
-  RegisterTaskDefinitionCommand,
-  DescribeTaskDefinitionCommand,
-  ListTaskDefinitionsCommand,
-  ListTasksCommand,
-  DescribeTasksCommand,
-  StopTaskCommand,
-  Cluster,
-  Service,
-  Task,
-  TaskDefinition,
-  ContainerDefinition,
-} from '@aws-sdk/client-ecs';
+  type ApplicationAutoScalingClient,
+  PutScalingPolicyCommand,
+  RegisterScalableTargetCommand,
+} from '@aws-sdk/client-application-auto-scaling';
 import {
-  CloudWatchLogsClient,
+  type CloudWatchLogsClient,
   CreateLogGroupCommand,
-  PutRetentionPolicyCommand,
   DescribeLogGroupsCommand,
+  PutRetentionPolicyCommand,
 } from '@aws-sdk/client-cloudwatch-logs';
 import {
-  ApplicationAutoScalingClient,
-  RegisterScalableTargetCommand,
-  PutScalingPolicyCommand,
-} from '@aws-sdk/client-application-auto-scaling';
-import { ValidationError, classifyAwsError } from '../../utils/errors.js';
-import { toAwsTags } from '../../utils/format.js';
+  type Cluster,
+  type ContainerDefinition,
+  CreateClusterCommand,
+  CreateServiceCommand,
+  DeleteClusterCommand,
+  DeleteServiceCommand,
+  DescribeClustersCommand,
+  DescribeServicesCommand,
+  DescribeTaskDefinitionCommand,
+  DescribeTasksCommand,
+  type ECSClient,
+  ListClustersCommand,
+  ListServicesCommand,
+  ListTaskDefinitionsCommand,
+  ListTasksCommand,
+  RegisterTaskDefinitionCommand,
+  type Service,
+  StopTaskCommand,
+  type Task,
+  type TaskDefinition,
+  UpdateServiceCommand,
+} from '@aws-sdk/client-ecs';
 import { pollWithBackoff } from '../../core/execution-engine.js';
+import { classifyAwsError, ValidationError } from '../../utils/errors.js';
+import { toAwsTags } from '../../utils/format.js';
 
 export const FARGATE_CPU_MEMORY_MATRIX: Record<number, number[]> = {
   256: [512, 1024, 2048],
@@ -73,7 +73,10 @@ export interface EcsContainerSpec {
     retries?: number;
     startPeriod?: number;
   };
-  dependsOn?: Array<{ containerName: string; condition: 'START' | 'COMPLETE' | 'SUCCESS' | 'HEALTHY' }>;
+  dependsOn?: Array<{
+    containerName: string;
+    condition: 'START' | 'COMPLETE' | 'SUCCESS' | 'HEALTHY';
+  }>;
   readonlyRootFilesystem?: boolean;
 }
 
@@ -132,7 +135,9 @@ export class EcsManager {
       const res = await this.ecs.send(
         new CreateClusterCommand({
           clusterName,
-          settings: containerInsights ? [{ name: 'containerInsights', value: 'enabled' }] : undefined,
+          settings: containerInsights
+            ? [{ name: 'containerInsights', value: 'enabled' }]
+            : undefined,
           tags: [
             { key: 'ManagedBy', value: 'aws-infrastructure-manager' },
             { key: 'Name', value: clusterName },
@@ -206,7 +211,8 @@ export class EcsManager {
           }
         : undefined,
       dependsOn: c.dependsOn,
-      linuxParameters: c.readonlyRootFilesystem !== undefined ? { initProcessEnabled: true } : undefined,
+      linuxParameters:
+        c.readonlyRootFilesystem !== undefined ? { initProcessEnabled: true } : undefined,
       readonlyRootFilesystem: c.readonlyRootFilesystem,
       logConfiguration: {
         logDriver: 'awslogs',
@@ -255,7 +261,9 @@ export class EcsManager {
 
   public async listTaskDefinitions(familyPrefix?: string): Promise<string[]> {
     try {
-      const res = await this.ecs.send(new ListTaskDefinitionsCommand({ familyPrefix, sort: 'DESC' }));
+      const res = await this.ecs.send(
+        new ListTaskDefinitionsCommand({ familyPrefix, sort: 'DESC' }),
+      );
       return res.taskDefinitionArns ?? [];
     } catch (error) {
       throw classifyAwsError(error, 'List ECS task definitions');
@@ -264,7 +272,9 @@ export class EcsManager {
 
   public async describeTaskDefinition(taskDefinitionArn: string): Promise<TaskDefinition | null> {
     try {
-      const res = await this.ecs.send(new DescribeTaskDefinitionCommand({ taskDefinition: taskDefinitionArn }));
+      const res = await this.ecs.send(
+        new DescribeTaskDefinitionCommand({ taskDefinition: taskDefinitionArn }),
+      );
       return res.taskDefinition ?? null;
     } catch (error) {
       const classified = classifyAwsError(error);
@@ -278,7 +288,9 @@ export class EcsManager {
       const list = await this.ecs.send(new ListServicesCommand({ cluster: clusterName }));
       const arns = list.serviceArns ?? [];
       if (arns.length === 0) return [];
-      const desc = await this.ecs.send(new DescribeServicesCommand({ cluster: clusterName, services: arns }));
+      const desc = await this.ecs.send(
+        new DescribeServicesCommand({ cluster: clusterName, services: arns }),
+      );
       return desc.services ?? [];
     } catch (error) {
       throw classifyAwsError(error, `List ECS services in ${clusterName}`);
@@ -361,10 +373,12 @@ export class EcsManager {
               rollback: options.enableCircuitBreaker ?? true,
             },
           },
-          tags: toAwsTags({ ManagedBy: 'aws-infrastructure-manager', ...options.tags }).map((t) => ({
-            key: t.Key,
-            value: t.Value,
-          })),
+          tags: toAwsTags({ ManagedBy: 'aws-infrastructure-manager', ...options.tags }).map(
+            (t) => ({
+              key: t.Key,
+              value: t.Value,
+            }),
+          ),
         }),
       );
 

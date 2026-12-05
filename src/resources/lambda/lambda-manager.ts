@@ -1,13 +1,13 @@
 import {
-  LambdaClient,
-  ListFunctionsCommand,
-  GetFunctionConfigurationCommand,
-  UpdateFunctionConfigurationCommand,
-  InvokeCommand,
-  DeleteFunctionCommand,
-  GetFunctionUrlConfigCommand,
   CreateFunctionUrlConfigCommand,
-  FunctionConfiguration,
+  DeleteFunctionCommand,
+  type FunctionConfiguration,
+  GetFunctionConfigurationCommand,
+  GetFunctionUrlConfigCommand,
+  InvokeCommand,
+  type LambdaClient,
+  ListFunctionsCommand,
+  UpdateFunctionConfigurationCommand,
 } from '@aws-sdk/client-lambda';
 import { classifyAwsError } from '../../utils/errors.js';
 
@@ -84,7 +84,10 @@ export class LambdaManager {
     }
   }
 
-  public async invokeTest(functionName: string, payloadJson: string): Promise<{
+  public async invokeTest(
+    functionName: string,
+    payloadJson: string,
+  ): Promise<{
     statusCode: number;
     functionError?: string;
     payload: string;
@@ -100,7 +103,9 @@ export class LambdaManager {
         }),
       );
       const payload = res.Payload ? Buffer.from(res.Payload).toString('utf8') : '';
-      const logTail = res.LogResult ? Buffer.from(res.LogResult, 'base64').toString('utf8') : undefined;
+      const logTail = res.LogResult
+        ? Buffer.from(res.LogResult, 'base64').toString('utf8')
+        : undefined;
       return {
         statusCode: res.StatusCode ?? 200,
         functionError: res.FunctionError,

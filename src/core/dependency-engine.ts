@@ -1,5 +1,5 @@
+import type { ManagedResourceRef } from '../config/schemas/index.js';
 import { DependencyError } from '../utils/errors.js';
-import { ManagedResourceRef } from '../config/schemas/index.js';
 
 export type DependencyAction = 'create' | 'reuse' | 'update' | 'delete' | 'retain';
 
@@ -32,7 +32,10 @@ export class DependencyGraph {
     return Array.from(this.nodes.values());
   }
 
-  public validateDependencies(): { missing: Array<{ nodeId: string; missingDep: string }>; valid: boolean } {
+  public validateDependencies(): {
+    missing: Array<{ nodeId: string; missingDep: string }>;
+    valid: boolean;
+  } {
     const missing: Array<{ nodeId: string; missingDep: string }> = [];
     for (const node of this.nodes.values()) {
       for (const dep of node.dependsOn) {
@@ -47,7 +50,9 @@ export class DependencyGraph {
   public getCreationOrder(): DependencyNode[] {
     const validation = this.validateDependencies();
     if (!validation.valid) {
-      const details = validation.missing.map((m) => `${m.nodeId} -> missing ${m.missingDep}`).join(', ');
+      const details = validation.missing
+        .map((m) => `${m.nodeId} -> missing ${m.missingDep}`)
+        .join(', ');
       throw new DependencyError(
         `Missing resource dependencies detected: ${details}`,
         'Create or select the missing prerequisite resources before deployment.',
@@ -101,7 +106,8 @@ export class DependencyGraph {
                 : node.action === 'retain'
                   ? '[RETAIN]'
                   : '[DELETE]';
-        const deps = node.dependsOn.length > 0 ? ` <- depends on: ${node.dependsOn.join(', ')}` : '';
+        const deps =
+          node.dependsOn.length > 0 ? ` <- depends on: ${node.dependsOn.join(', ')}` : '';
         return `${String(index + 1).padStart(2, ' ')}. ${badge} ${node.type}: ${node.label} (${node.id})${deps}`;
       })
       .join('\n');

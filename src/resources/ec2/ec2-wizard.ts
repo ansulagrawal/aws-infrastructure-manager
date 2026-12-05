@@ -1,24 +1,29 @@
-import * as p from '@clack/prompts';
-import ora from 'ora';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptMultiSelect, promptSelect, promptText } from '../../cli/prompts.js';
-import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
-import { Ec2Manager, EbsVolumeSpec, LaunchEc2Config, OsFamily } from './ec2-manager.js';
+import * as p from '@clack/prompts';
+import ora from 'ora';
 import { PricingProvider } from '../../aws/providers/pricing-provider.js';
-import { VpcManager } from '../../networking/vpc-manager.js';
-import { SubnetManager } from '../../networking/subnet-manager.js';
+import type { AppContext } from '../../cli/app.js';
+import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
+import { promptConfirm, promptMultiSelect, promptSelect, promptText } from '../../cli/prompts.js';
 import {
-  SecurityGroupManager,
   buildPresetSecurityGroupRules,
+  SecurityGroupManager,
 } from '../../networking/security-group-manager.js';
+import { SubnetManager } from '../../networking/subnet-manager.js';
+import { VpcManager } from '../../networking/vpc-manager.js';
 import { IamDiscovery } from '../../permissions/iam-discovery.js';
-import { IamManager } from '../iam/iam-manager.js';
 import { APPROVED_EC2_MANAGED_POLICIES } from '../../permissions/permission-presets.js';
+import { formatUsd } from '../../utils/format.js';
+import { IamManager } from '../iam/iam-manager.js';
 import { selectExistingVpc } from '../networking/networking-wizard.js';
 import { selectExistingSg } from '../security-groups/sg-wizard.js';
-import { formatUsd } from '../../utils/format.js';
+import {
+  type EbsVolumeSpec,
+  Ec2Manager,
+  type LaunchEc2Config,
+  type OsFamily,
+} from './ec2-manager.js';
 
 export async function runEc2Wizard(ctx: AppContext): Promise<void> {
   const ec2Mgr = new Ec2Manager(ctx.clients.ec2());
@@ -77,12 +82,17 @@ export async function runEc2Wizard(ctx: AppContext): Promise<void> {
         ['Subnet ID', inst.SubnetId],
         ['Private IP', inst.PrivateIpAddress],
         ['Public IP', inst.PublicIpAddress ?? 'None'],
-        ['Security Groups', (inst.SecurityGroups ?? []).map((g) => `${g.GroupId} (${g.GroupName})`).join(', ')],
+        [
+          'Security Groups',
+          (inst.SecurityGroups ?? []).map((g) => `${g.GroupId} (${g.GroupName})`).join(', '),
+        ],
         ['IAM Profile', inst.IamInstanceProfile?.Arn ?? 'None'],
         ['Monitoring', inst.Monitoring?.State],
         [
           'EBS Volumes',
-          info.volumes.map((v) => `${v.VolumeId} (${v.Size} GiB ${v.VolumeType}, enc=${v.Encrypted})`).join(', '),
+          info.volumes
+            .map((v) => `${v.VolumeId} (${v.Size} GiB ${v.VolumeType}, enc=${v.Encrypted})`)
+            .join(', '),
         ],
       ]);
       continue;
@@ -153,7 +163,10 @@ async function createEc2Flow(ctx: AppContext, ec2Mgr: Ec2Manager): Promise<void>
 
   const customSearch =
     osFamily === 'custom'
-      ? await promptText({ message: 'AMI name filter (leave blank to enter AMI ID directly):', defaultValue: '' })
+      ? await promptText({
+          message: 'AMI name filter (leave blank to enter AMI ID directly):',
+          defaultValue: '',
+        })
       : undefined;
 
   const spinner = ora('Discovering matching AMIs...').start();
@@ -201,7 +214,10 @@ async function createEc2Flow(ctx: AppContext, ec2Mgr: Ec2Manager): Promise<void>
     ],
   });
   if (keyChoice === '__create__') {
-    const newKeyName = await promptText({ message: 'New Key Pair name:', defaultValue: `${name}-key` });
+    const newKeyName = await promptText({
+      message: 'New Key Pair name:',
+      defaultValue: `${name}-key`,
+    });
     const createdKp = await ctx.executor.execute({
       operation: 'CreateEc2KeyPair',
       resourceType: 'ec2',
@@ -216,7 +232,9 @@ async function createEc2Flow(ctx: AppContext, ec2Mgr: Ec2Manager): Promise<void>
     keyName = keyChoice;
   }
 
-  const rootSizeGb = Number(await promptText({ message: 'Root EBS volume size (GiB):', defaultValue: '20' }));
+  const rootSizeGb = Number(
+    await promptText({ message: 'Root EBS volume size (GiB):', defaultValue: '20' }),
+  );
   const rootVolumeType = await promptSelect<'gp3' | 'gp2' | 'io2'>({
     message: 'Root EBS volume type:',
     options: [
@@ -228,7 +246,9 @@ async function createEc2Flow(ctx: AppContext, ec2Mgr: Ec2Manager): Promise<void>
   const encryptEbs = await promptConfirm('Encrypt EBS volumes at rest?', true);
   const additionalVolumes: EbsVolumeSpec[] = [];
   if (await promptConfirm('Attach an additional EBS data volume?', false)) {
-    const dataSize = Number(await promptText({ message: 'Additional EBS volume size (GiB):', defaultValue: '50' }));
+    const dataSize = Number(
+      await promptText({ message: 'Additional EBS volume size (GiB):', defaultValue: '50' }),
+    );
     additionalVolumes.push({
       deviceName: '/dev/xvdf',
       sizeGb: dataSize,
@@ -237,7 +257,10 @@ async function createEc2Flow(ctx: AppContext, ec2Mgr: Ec2Manager): Promise<void>
       deleteOnTermination: false,
     });
   }
-  const detailedMonitoring = await promptConfirm('Enable detailed CloudWatch monitoring (1-min)?', false);
+  const detailedMonitoring = await promptConfirm(
+    'Enable detailed CloudWatch monitoring (1-min)?',
+    false,
+  );
 
   // Networking
   const vpcId = await selectExistingVpc(vpcMgr);
@@ -337,7 +360,10 @@ async function createEc2Flow(ctx: AppContext, ec2Mgr: Ec2Manager): Promise<void>
         osFamily === 'windows'
           ? 'PowerShell user data (<powershell>...</powershell>):'
           : 'Cloud-init / bash script (e.g. #!/bin/bash ...):',
-      defaultValue: osFamily === 'windows' ? '<powershell>\n# startup\n</powershell>' : '#!/bin/bash\nset -euo pipefail\n',
+      defaultValue:
+        osFamily === 'windows'
+          ? '<powershell>\n# startup\n</powershell>'
+          : '#!/bin/bash\nset -euo pipefail\n',
     });
     p.note(userData, 'Complete User Data Script');
   }
@@ -437,7 +463,12 @@ async function updateEc2Flow(ctx: AppContext, ec2Mgr: Ec2Manager): Promise<void>
       resourceType: 'ec2',
       resourceId: instanceId,
       changesSummary: { from: details.instance.InstanceType, to: newType },
-      fn: () => ec2Mgr.changeInstanceTypeInPlace({ instanceId, newInstanceType: newType, restartAfterChange: true }),
+      fn: () =>
+        ec2Mgr.changeInstanceTypeInPlace({
+          instanceId,
+          newInstanceType: newType,
+          restartAfterChange: true,
+        }),
     });
     showSuccess(`Updated ${instanceId} to ${newType}`);
   } else if (updateChoice === 'security-groups') {
@@ -460,7 +491,10 @@ async function updateEc2Flow(ctx: AppContext, ec2Mgr: Ec2Manager): Promise<void>
     const profiles = await iamDisc.listInstanceProfiles();
     const chosen = await promptSelect({
       message: 'Select IAM Instance Profile:',
-      options: profiles.map((pr) => ({ value: pr.InstanceProfileName ?? '', label: pr.InstanceProfileName ?? '' })),
+      options: profiles.map((pr) => ({
+        value: pr.InstanceProfileName ?? '',
+        label: pr.InstanceProfileName ?? '',
+      })),
     });
     await ctx.executor.execute({
       operation: 'UpdateEc2IamProfile',

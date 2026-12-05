@@ -1,5 +1,5 @@
-import { ConfigManager } from '../config/config-manager.js';
-import { DeploymentManifest, ManagedResourceRef } from '../config/schemas/index.js';
+import type { ConfigManager } from '../config/config-manager.js';
+import type { DeploymentManifest, ManagedResourceRef } from '../config/schemas/index.js';
 import { SafetyViolationError } from '../utils/errors.js';
 
 export interface DeletionSafetyReport {
@@ -56,7 +56,10 @@ export class DeletionSafetyEngine {
   } {
     const appKey = `${manifest.environment}/${manifest.applicationName}`;
     const deletableResources: ManagedResourceRef[] = [];
-    const sharedResourcesToRetain: Array<{ resource: ManagedResourceRef; otherDependents: string[] }> = [];
+    const sharedResourcesToRetain: Array<{
+      resource: ManagedResourceRef;
+      otherDependents: string[];
+    }> = [];
     const statefulResources: ManagedResourceRef[] = [];
 
     for (const res of manifest.resources) {

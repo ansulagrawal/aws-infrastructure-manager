@@ -1,33 +1,33 @@
 import {
-  EC2Client,
-  DescribeImagesCommand,
-  DescribeInstanceTypesCommand,
-  DescribeInstancesCommand,
-  DescribeKeyPairsCommand,
+  AssociateIamInstanceProfileCommand,
+  type BlockDeviceMapping,
   CreateKeyPairCommand,
-  DescribeVolumesCommand,
+  CreateTagsCommand,
   DescribeIamInstanceProfileAssociationsCommand,
+  DescribeImagesCommand,
+  DescribeInstancesCommand,
+  DescribeInstanceTypesCommand,
+  DescribeKeyPairsCommand,
+  DescribeVolumesCommand,
+  type EC2Client,
+  type Image,
+  type Instance,
+  type InstanceTypeInfo,
+  ModifyInstanceAttributeCommand,
+  ModifyVolumeCommand,
+  MonitorInstancesCommand,
+  RebootInstancesCommand,
+  ReplaceIamInstanceProfileAssociationCommand,
   RunInstancesCommand,
   StartInstancesCommand,
   StopInstancesCommand,
-  RebootInstancesCommand,
   TerminateInstancesCommand,
-  ModifyInstanceAttributeCommand,
-  AssociateIamInstanceProfileCommand,
-  ReplaceIamInstanceProfileAssociationCommand,
-  ModifyVolumeCommand,
-  MonitorInstancesCommand,
   UnmonitorInstancesCommand,
-  CreateTagsCommand,
-  Image,
-  Instance,
-  InstanceTypeInfo,
-  Volume,
-  BlockDeviceMapping,
+  type Volume,
 } from '@aws-sdk/client-ec2';
-import { ValidationError, classifyAwsError } from '../../utils/errors.js';
-import { normalizeTags, toAwsTags } from '../../utils/format.js';
 import { pollWithBackoff } from '../../core/execution-engine.js';
+import { classifyAwsError, ValidationError } from '../../utils/errors.js';
+import { normalizeTags, toAwsTags } from '../../utils/format.js';
 
 export type OsFamily = 'amazon-linux-2023' | 'ubuntu' | 'windows' | 'custom';
 
@@ -94,7 +94,10 @@ export class Ec2Manager {
         namePatterns = ['al2023-ami-2023*-kernel-*'];
       } else if (osFamily === 'ubuntu') {
         owners = ['099720109477']; // Canonical
-        namePatterns = ['ubuntu/images/hvm-ssd*/ubuntu-noble-24.04-*', 'ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-*'];
+        namePatterns = [
+          'ubuntu/images/hvm-ssd*/ubuntu-noble-24.04-*',
+          'ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-*',
+        ];
       } else if (osFamily === 'windows') {
         owners = ['amazon'];
         namePatterns = ['Windows_Server-2022-English-Full-Base-*'];
@@ -171,7 +174,10 @@ export class Ec2Manager {
     }
   }
 
-  public async createKeyPair(keyName: string, keyType: 'ed25519' | 'rsa' = 'ed25519'): Promise<{
+  public async createKeyPair(
+    keyName: string,
+    keyType: 'ed25519' | 'rsa' = 'ed25519',
+  ): Promise<{
     keyName: string;
     keyPairId: string;
     keyMaterial: string;
@@ -280,7 +286,9 @@ export class Ec2Manager {
           KeyName: config.keyName,
           MinCount: config.minCount,
           MaxCount: config.maxCount,
-          Placement: config.availabilityZone ? { AvailabilityZone: config.availabilityZone } : undefined,
+          Placement: config.availabilityZone
+            ? { AvailabilityZone: config.availabilityZone }
+            : undefined,
           NetworkInterfaces: [
             {
               DeviceIndex: 0,
@@ -297,7 +305,9 @@ export class Ec2Manager {
             : undefined,
           BlockDeviceMappings: blockDeviceMappings,
           Monitoring: { Enabled: config.detailedMonitoring },
-          UserData: config.userData ? Buffer.from(config.userData, 'utf8').toString('base64') : undefined,
+          UserData: config.userData
+            ? Buffer.from(config.userData, 'utf8').toString('base64')
+            : undefined,
           MetadataOptions: {
             HttpTokens: 'required', // IMDSv2 security best practice
             HttpEndpoint: 'enabled',
@@ -337,7 +347,11 @@ export class Ec2Manager {
           const current = (checkRes.Reservations ?? []).flatMap((r) => r.Instances ?? []);
           const states = current.map((i) => i.State?.Name);
           if (states.some((s) => s === 'terminated' || s === 'shutting-down')) {
-            return { done: false, failed: true, reason: 'Instance entered shutting-down/terminated state' };
+            return {
+              done: false,
+              failed: true,
+              reason: 'Instance entered shutting-down/terminated state',
+            };
           }
           return {
             done: current.length === ids.length && states.every((s) => s === 'running'),
@@ -433,7 +447,10 @@ export class Ec2Manager {
     }
   }
 
-  public async updateIamInstanceProfile(instanceId: string, profileNameOrArn: string): Promise<void> {
+  public async updateIamInstanceProfile(
+    instanceId: string,
+    profileNameOrArn: string,
+  ): Promise<void> {
     try {
       const assoc = await this.ec2.send(
         new DescribeIamInstanceProfileAssociationsCommand({
@@ -465,7 +482,10 @@ export class Ec2Manager {
     }
   }
 
-  public async modifyEbsVolume(volumeId: string, options: { sizeGb?: number; volumeType?: 'gp3' | 'gp2' | 'io2' }): Promise<void> {
+  public async modifyEbsVolume(
+    volumeId: string,
+    options: { sizeGb?: number; volumeType?: 'gp3' | 'gp2' | 'io2' },
+  ): Promise<void> {
     try {
       await this.ec2.send(
         new ModifyVolumeCommand({
@@ -510,7 +530,9 @@ export class Ec2Manager {
 
   public async updateTags(resourceId: string, tags: Record<string, string>): Promise<void> {
     try {
-      await this.ec2.send(new CreateTagsCommand({ Resources: [resourceId], Tags: toAwsTags(tags) }));
+      await this.ec2.send(
+        new CreateTagsCommand({ Resources: [resourceId], Tags: toAwsTags(tags) }),
+      );
     } catch (error) {
       throw classifyAwsError(error, `Update tags on ${resourceId}`);
     }
@@ -522,7 +544,9 @@ export class Ec2Manager {
       initialDelayMs: 3000,
       timeoutMs: 300000,
       check: async () => {
-        const res = await this.ec2.send(new DescribeInstancesCommand({ InstanceIds: [instanceId] }));
+        const res = await this.ec2.send(
+          new DescribeInstancesCommand({ InstanceIds: [instanceId] }),
+        );
         const state = res.Reservations?.[0]?.Instances?.[0]?.State?.Name;
         return {
           done: state === desiredState,

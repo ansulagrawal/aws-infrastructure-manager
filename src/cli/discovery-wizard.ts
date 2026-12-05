@@ -1,10 +1,10 @@
-import ora from 'ora';
 import { randomUUID } from 'node:crypto';
-import { AppContext } from './app.js';
-import { promptConfirm, promptMultiSelect, promptSelect, promptText } from './prompts.js';
-import { showInfo, showSuccess, showTable } from './display.js';
+import ora from 'ora';
 import { InfrastructureDiscovery } from '../aws/discovery/infrastructure-discovery.js';
-import { ManagedResourceRef } from '../config/schemas/index.js';
+import type { ManagedResourceRef } from '../config/schemas/index.js';
+import type { AppContext } from './app.js';
+import { showInfo, showSuccess, showTable } from './display.js';
+import { promptConfirm, promptMultiSelect, promptSelect, promptText } from './prompts.js';
 
 export async function runDiscoveryAndImportWizard(ctx: AppContext): Promise<void> {
   const active = ctx.session.requireActive();
@@ -125,6 +125,10 @@ export async function runDiscoveryAndImportWizard(ctx: AppContext): Promise<void
     tags: { Imported: 'true', ManagedBy: 'aws-infrastructure-manager' },
   });
 
-  showSuccess(`Imported ${resources.length} existing resource(s) into ${path} without modifying AWS.`);
-  showInfo('Imported resources are marked as "reused-external" so they are never accidentally overwritten or deleted.');
+  showSuccess(
+    `Imported ${resources.length} existing resource(s) into ${path} without modifying AWS.`,
+  );
+  showInfo(
+    'Imported resources are marked as "reused-external" so they are never accidentally overwritten or deleted.',
+  );
 }

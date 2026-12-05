@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
-import YAML from 'yaml';
 import chalk from 'chalk';
+import YAML from 'yaml';
 import { AwsInfrastructureManagerApp } from './cli/app.js';
 import { BlueprintManager } from './config/blueprint-manager.js';
 import { ConfigManager } from './config/config-manager.js';
@@ -70,7 +70,11 @@ async function main(): Promise<void> {
       const raw = YAML.parse(readFileSync(flags.validateBlueprintPath, 'utf8'));
       const validated = bpMgr.validateBlueprintObject(raw);
       const graph = buildBlueprintDependencyGraph(validated);
-      console.log(chalk.green(`Blueprint valid: ${validated.application.name} (${validated.application.environment})`));
+      console.log(
+        chalk.green(
+          `Blueprint valid: ${validated.application.name} (${validated.application.environment})`,
+        ),
+      );
       console.log('\n' + graph.renderAsciiPlan() + '\n');
       return;
     } catch (err) {

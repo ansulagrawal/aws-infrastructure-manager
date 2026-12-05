@@ -1,4 +1,4 @@
-import { PricingClient, GetProductsCommand } from '@aws-sdk/client-pricing';
+import { GetProductsCommand, type PricingClient } from '@aws-sdk/client-pricing';
 
 const REGION_TO_AWS_LOCATION: Record<string, string> = {
   'us-east-1': 'US East (N. Virginia)',
@@ -37,10 +37,7 @@ export class PricingProvider {
           OnDemand?: Record<
             string,
             {
-              priceDimensions?: Record<
-                string,
-                { pricePerUnit?: { USD?: string } }
-              >;
+              priceDimensions?: Record<string, { pricePerUnit?: { USD?: string } }>;
             }
           >;
         };
@@ -82,7 +79,11 @@ export class PricingProvider {
           Filters: [
             { Type: 'TERM_MATCH', Field: 'instanceType', Value: options.instanceType },
             { Type: 'TERM_MATCH', Field: 'location', Value: location },
-            { Type: 'TERM_MATCH', Field: 'operatingSystem', Value: options.operatingSystem ?? 'Linux' },
+            {
+              Type: 'TERM_MATCH',
+              Field: 'operatingSystem',
+              Value: options.operatingSystem ?? 'Linux',
+            },
             { Type: 'TERM_MATCH', Field: 'tenancy', Value: 'Shared' },
             { Type: 'TERM_MATCH', Field: 'preInstalledSw', Value: 'NA' },
             { Type: 'TERM_MATCH', Field: 'capacitystatus', Value: 'Used' },
@@ -124,7 +125,12 @@ export class PricingProvider {
   }): Promise<CostEstimateResult> {
     const location = REGION_TO_AWS_LOCATION[options.region];
     if (!location) {
-      return { monthlyUsd: null, hourlyUsd: null, source: 'unavailable', note: 'Region pricing mapping unavailable' };
+      return {
+        monthlyUsd: null,
+        hourlyUsd: null,
+        source: 'unavailable',
+        note: 'Region pricing mapping unavailable',
+      };
     }
 
     const engineMap: Record<string, string> = {
@@ -142,7 +148,11 @@ export class PricingProvider {
           Filters: [
             { Type: 'TERM_MATCH', Field: 'instanceType', Value: options.instanceClass },
             { Type: 'TERM_MATCH', Field: 'location', Value: location },
-            { Type: 'TERM_MATCH', Field: 'databaseEngine', Value: engineMap[options.databaseEngine] ?? 'PostgreSQL' },
+            {
+              Type: 'TERM_MATCH',
+              Field: 'databaseEngine',
+              Value: engineMap[options.databaseEngine] ?? 'PostgreSQL',
+            },
             {
               Type: 'TERM_MATCH',
               Field: 'deploymentOption',
@@ -154,7 +164,12 @@ export class PricingProvider {
       );
       const hourly = this.extractUsdFromPriceList(res.PriceList);
       if (hourly === null) {
-        return { monthlyUsd: null, hourlyUsd: null, source: 'unavailable', note: 'RDS On-Demand SKU not found' };
+        return {
+          monthlyUsd: null,
+          hourlyUsd: null,
+          source: 'unavailable',
+          note: 'RDS On-Demand SKU not found',
+        };
       }
       return {
         monthlyUsd: hourly * 730,
@@ -163,7 +178,12 @@ export class PricingProvider {
         note: `Estimate based on AWS RDS ${options.multiAz ? 'Multi-AZ' : 'Single-AZ'} compute rate (excluding storage/backup I/O)`,
       };
     } catch {
-      return { monthlyUsd: null, hourlyUsd: null, source: 'unavailable', note: 'Pricing API unavailable' };
+      return {
+        monthlyUsd: null,
+        hourlyUsd: null,
+        source: 'unavailable',
+        note: 'Pricing API unavailable',
+      };
     }
   }
 }

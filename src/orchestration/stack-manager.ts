@@ -1,19 +1,19 @@
 import {
-  CloudFormationClient,
-  DescribeStacksCommand,
+  type CloudFormationClient,
+  CreateStackCommand,
+  DeleteStackCommand,
+  DescribeStackDriftDetectionStatusCommand,
   DescribeStackEventsCommand,
   DescribeStackResourcesCommand,
-  CreateStackCommand,
-  UpdateStackCommand,
-  DeleteStackCommand,
+  DescribeStacksCommand,
   DetectStackDriftCommand,
-  DescribeStackDriftDetectionStatusCommand,
-  Stack,
-  StackEvent,
-  StackResource,
+  type Stack,
+  type StackEvent,
+  type StackResource,
+  UpdateStackCommand,
 } from '@aws-sdk/client-cloudformation';
-import { classifyAwsError } from '../utils/errors.js';
 import { pollWithBackoff } from '../core/execution-engine.js';
+import { classifyAwsError } from '../utils/errors.js';
 import { toAwsTags } from '../utils/format.js';
 
 export class StackManager {
@@ -109,7 +109,8 @@ export class StackManager {
       await this.cfn.send(
         new DeleteStackCommand({
           StackName: stackName,
-          RetainResources: retainResources && retainResources.length > 0 ? retainResources : undefined,
+          RetainResources:
+            retainResources && retainResources.length > 0 ? retainResources : undefined,
         }),
       );
     } catch (error) {
@@ -117,7 +118,9 @@ export class StackManager {
     }
   }
 
-  public async detectDrift(stackName: string): Promise<{ driftStatus: string; driftedCount: number }> {
+  public async detectDrift(
+    stackName: string,
+  ): Promise<{ driftStatus: string; driftedCount: number }> {
     try {
       const start = await this.cfn.send(new DetectStackDriftCommand({ StackName: stackName }));
       const detectionId = start.StackDriftDetectionId;

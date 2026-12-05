@@ -1,11 +1,11 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
-import { LambdaManager } from './lambda-manager.js';
-import { CloudWatchLogsManager } from '../cloudwatch/logs-manager.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import { redactSensitiveData } from '../../utils/validation.js';
+import { CloudWatchLogsManager } from '../cloudwatch/logs-manager.js';
+import { LambdaManager } from './lambda-manager.js';
 
 export async function runLambdaWizard(ctx: AppContext): Promise<void> {
   const lambdaMgr = new LambdaManager(ctx.clients.lambda());
@@ -72,7 +72,10 @@ export async function runLambdaWizard(ctx: AppContext): Promise<void> {
           defaultValue: String(info.config.Timeout ?? 3),
         }),
       );
-      const addEnv = await promptConfirm('Add/update an environment variable (merged safely)?', false);
+      const addEnv = await promptConfirm(
+        'Add/update an environment variable (merged safely)?',
+        false,
+      );
       let envVars: Record<string, string> | undefined;
       if (addEnv) {
         const k = await promptText({ message: 'Env variable key:' });
@@ -127,8 +130,12 @@ export async function runLambdaWizard(ctx: AppContext): Promise<void> {
         limit: 50,
       });
       p.note(
-        events.map((e) => `${new Date(e.timestamp ?? 0).toISOString().slice(11, 23)} ${e.message?.trimEnd()}`).join('\n') ||
-          '(no recent logs in last 60 minutes)',
+        events
+          .map(
+            (e) =>
+              `${new Date(e.timestamp ?? 0).toISOString().slice(11, 23)} ${e.message?.trimEnd()}`,
+          )
+          .join('\n') || '(no recent logs in last 60 minutes)',
         `Logs: /aws/lambda/${fnName}`,
       );
       continue;
@@ -162,7 +169,9 @@ export async function runLambdaWizard(ctx: AppContext): Promise<void> {
         actionLabel: 'Delete Lambda Function',
         resourceType: 'lambda',
         resourceId: fnName,
-        consequences: [`Permanently deletes Lambda function ${fnName} and its event source mappings.`],
+        consequences: [
+          `Permanently deletes Lambda function ${fnName} and its event source mappings.`,
+        ],
       });
       await ctx.executor.execute({
         operation: 'DeleteLambdaFunction',

@@ -226,7 +226,9 @@ export const applicationBlueprintSchema = z.object({
       .object({
         instanceType: z.string().default('t3.micro'),
         amiId: z.string().optional(),
-        osFamily: z.enum(['amazon-linux-2023', 'ubuntu', 'windows', 'custom']).default('amazon-linux-2023'),
+        osFamily: z
+          .enum(['amazon-linux-2023', 'ubuntu', 'windows', 'custom'])
+          .default('amazon-linux-2023'),
         keyName: z.string().optional(),
         rootVolumeSizeGb: z.number().int().min(8).default(20),
         useSsmSessionManager: z.boolean().default(true),
@@ -238,7 +240,9 @@ export const applicationBlueprintSchema = z.object({
       enabled: z.boolean().default(false),
       useExisting: z.boolean().default(false),
       existingIdentifier: z.string().optional(),
-      engine: z.enum(['postgres', 'mysql', 'mariadb', 'aurora-postgresql', 'aurora-mysql']).default('postgres'),
+      engine: z
+        .enum(['postgres', 'mysql', 'mariadb', 'aurora-postgresql', 'aurora-mysql'])
+        .default('postgres'),
       engineVersion: z.string().optional(),
       instanceClass: z.string().default('db.t4g.micro'),
       allocatedStorageGb: z.number().int().min(20).default(20),

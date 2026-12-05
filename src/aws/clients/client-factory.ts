@@ -18,7 +18,7 @@ import { SNSClient } from '@aws-sdk/client-sns';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { STSClient } from '@aws-sdk/client-sts';
-import { AwsSession } from '../../core/aws-session.js';
+import type { AwsSession } from '../../core/aws-session.js';
 
 export interface AwsClientsBundle {
   sts: STSClient;
@@ -79,7 +79,9 @@ export class AwsClientFactory {
   }
 
   public secretsManager(regionOverride?: string): SecretsManagerClient {
-    return this.overrides?.secretsManager ?? new SecretsManagerClient(this.getConfig(regionOverride));
+    return (
+      this.overrides?.secretsManager ?? new SecretsManagerClient(this.getConfig(regionOverride))
+    );
   }
 
   public ecs(regionOverride?: string): ECSClient {
@@ -91,7 +93,9 @@ export class AwsClientFactory {
   }
 
   public elbv2(regionOverride?: string): ElasticLoadBalancingV2Client {
-    return this.overrides?.elbv2 ?? new ElasticLoadBalancingV2Client(this.getConfig(regionOverride));
+    return (
+      this.overrides?.elbv2 ?? new ElasticLoadBalancingV2Client(this.getConfig(regionOverride))
+    );
   }
 
   public route53(): Route53Client {
@@ -103,7 +107,9 @@ export class AwsClientFactory {
   }
 
   public cloudFormation(regionOverride?: string): CloudFormationClient {
-    return this.overrides?.cloudFormation ?? new CloudFormationClient(this.getConfig(regionOverride));
+    return (
+      this.overrides?.cloudFormation ?? new CloudFormationClient(this.getConfig(regionOverride))
+    );
   }
 
   public cloudFront(): CloudFrontClient {
@@ -123,11 +129,16 @@ export class AwsClientFactory {
   }
 
   public cloudWatchLogs(regionOverride?: string): CloudWatchLogsClient {
-    return this.overrides?.cloudWatchLogs ?? new CloudWatchLogsClient(this.getConfig(regionOverride));
+    return (
+      this.overrides?.cloudWatchLogs ?? new CloudWatchLogsClient(this.getConfig(regionOverride))
+    );
   }
 
   public autoScaling(regionOverride?: string): ApplicationAutoScalingClient {
-    return this.overrides?.autoScaling ?? new ApplicationAutoScalingClient(this.getConfig(regionOverride));
+    return (
+      this.overrides?.autoScaling ??
+      new ApplicationAutoScalingClient(this.getConfig(regionOverride))
+    );
   }
 
   public ssm(regionOverride?: string): SSMClient {

@@ -1,35 +1,24 @@
+import { join } from 'node:path';
 import * as p from '@clack/prompts';
 import chalk from 'chalk';
 import ora from 'ora';
-import { join } from 'node:path';
-import { AppContext } from '../../cli/app.js';
-import {
-  promptConfirm,
-  promptMultiSelect,
-  promptSelect,
-  promptText,
-} from '../../cli/prompts.js';
-import {
-  showInfo,
-  showKeyValue,
-  showSuccess,
-  showTable,
-  showWarning,
-} from '../../cli/display.js';
-import { S3Manager, S3CreateConfig } from './s3-manager.js';
-import { IamManager } from '../iam/iam-manager.js';
+import type { AppContext } from '../../cli/app.js';
+import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
+import { promptConfirm, promptMultiSelect, promptSelect, promptText } from '../../cli/prompts.js';
 import { IamDiscovery } from '../../permissions/iam-discovery.js';
 import {
   S3_PERMISSION_PRESETS,
-  S3PermissionPreset,
+  type S3PermissionPreset,
 } from '../../permissions/permission-presets.js';
 import {
   generateS3PolicyDocument,
   MANAGED_SID_PREFIX,
 } from '../../permissions/policy-generator.js';
 import { renderYamlDiff } from '../../utils/diff.js';
-import { awsRegionSchema, s3BucketNameSchema } from '../../utils/validation.js';
 import { formatDate } from '../../utils/format.js';
+import { awsRegionSchema, s3BucketNameSchema } from '../../utils/validation.js';
+import { IamManager } from '../iam/iam-manager.js';
+import { type S3CreateConfig, S3Manager } from './s3-manager.js';
 
 export async function runS3Wizard(ctx: AppContext): Promise<void> {
   const s3Mgr = new S3Manager((region) => ctx.clients.s3(region));
@@ -103,9 +92,17 @@ export async function runS3Wizard(ctx: AppContext): Promise<void> {
         ],
         ['Website Hosting', info.websiteEnabled],
         ['Transfer Acceleration', info.transferAcceleration ?? 'Disabled'],
-        ['Bucket Policy', info.hasPolicy ? `${info.policyDocument?.Statement.length ?? 0} statement(s)` : 'None'],
+        [
+          'Bucket Policy',
+          info.hasPolicy ? `${info.policyDocument?.Statement.length ?? 0} statement(s)` : 'None',
+        ],
         ['Replication', info.hasReplication],
-        ['Tags', Object.entries(info.tags).map(([k, v]) => `${k}=${v}`).join(', ') || 'None'],
+        [
+          'Tags',
+          Object.entries(info.tags)
+            .map(([k, v]) => `${k}=${v}`)
+            .join(', ') || 'None',
+        ],
       ]);
       continue;
     }
@@ -195,7 +192,10 @@ async function createS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
   });
 
   const description = await promptText({ message: 'Description (optional):', defaultValue: '' });
-  const versioning = await promptConfirm('Enable Versioning (recommended)?', defaults.s3.versioning);
+  const versioning = await promptConfirm(
+    'Enable Versioning (recommended)?',
+    defaults.s3.versioning,
+  );
   const encryption = await promptSelect<'AES256' | 'aws:kms'>({
     message: 'Server-side encryption:',
     options: [
@@ -222,10 +222,15 @@ async function createS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
     showWarning('Disabling Block Public Access increases risk of accidental data exposure.');
   }
 
-  const objectOwnership = await promptSelect<'BucketOwnerEnforced' | 'BucketOwnerPreferred' | 'ObjectWriter'>({
+  const objectOwnership = await promptSelect<
+    'BucketOwnerEnforced' | 'BucketOwnerPreferred' | 'ObjectWriter'
+  >({
     message: 'Object ownership:',
     options: [
-      { value: 'BucketOwnerEnforced', label: 'Bucket owner enforced (ACLs disabled — recommended)' },
+      {
+        value: 'BucketOwnerEnforced',
+        label: 'Bucket owner enforced (ACLs disabled — recommended)',
+      },
       { value: 'BucketOwnerPreferred', label: 'Bucket owner preferred' },
       { value: 'ObjectWriter', label: 'Object writer' },
     ],
@@ -237,7 +242,10 @@ async function createS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
     false,
   );
 
-  const addLifecycle = await promptConfirm('Add a standard lifecycle rule (expire noncurrent versions after 90 days)?', false);
+  const addLifecycle = await promptConfirm(
+    'Add a standard lifecycle rule (expire noncurrent versions after 90 days)?',
+    false,
+  );
   const lifecycleRules = addLifecycle
     ? [
         {
@@ -250,7 +258,7 @@ async function createS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
     : undefined;
 
   const addCors = await promptConfirm('Configure CORS rule?', false);
-  let corsRules;
+  let corsRules: S3CreateConfig['corsRules'];
   if (addCors) {
     const origins = await promptText({
       message: 'Allowed origins (comma-separated, avoid * in production):',
@@ -260,14 +268,17 @@ async function createS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
       {
         AllowedHeaders: ['*'],
         AllowedMethods: ['GET', 'PUT', 'POST', 'HEAD'],
-        AllowedOrigins: origins.split(',').map((o) => o.trim()).filter(Boolean),
+        AllowedOrigins: origins
+          .split(',')
+          .map((o) => o.trim())
+          .filter(Boolean),
         MaxAgeSeconds: 3600,
       },
     ];
   }
 
   const addLogging = await promptConfirm('Enable Server Access Logging to a target bucket?', false);
-  let accessLogging;
+  let accessLogging: S3CreateConfig['accessLogging'];
   if (addLogging) {
     const targetBucket = await promptText({
       message: 'Logging target bucket name:',
@@ -352,10 +363,26 @@ async function manageS3PermissionsFlow(ctx: AppContext, s3Mgr: S3Manager): Promi
   const preset = await promptSelect<S3PermissionPreset>({
     message: 'Select S3 permission preset:',
     options: [
-      { value: 'read-only', label: 'Read Only', hint: S3_PERMISSION_PRESETS['read-only'].description },
-      { value: 'read-write', label: 'Read and Write', hint: S3_PERMISSION_PRESETS['read-write'].description },
-      { value: 'full-object-access', label: 'Full Object Access', hint: S3_PERMISSION_PRESETS['full-object-access'].description },
-      { value: 'bucket-administration', label: 'Bucket Administration', hint: S3_PERMISSION_PRESETS['bucket-administration'].description },
+      {
+        value: 'read-only',
+        label: 'Read Only',
+        hint: S3_PERMISSION_PRESETS['read-only'].description,
+      },
+      {
+        value: 'read-write',
+        label: 'Read and Write',
+        hint: S3_PERMISSION_PRESETS['read-write'].description,
+      },
+      {
+        value: 'full-object-access',
+        label: 'Full Object Access',
+        hint: S3_PERMISSION_PRESETS['full-object-access'].description,
+      },
+      {
+        value: 'bucket-administration',
+        label: 'Bucket Administration',
+        hint: S3_PERMISSION_PRESETS['bucket-administration'].description,
+      },
       { value: 'custom', label: 'Custom', hint: 'Select specific bucket and object actions' },
     ],
   });
@@ -386,13 +413,18 @@ async function manageS3PermissionsFlow(ctx: AppContext, s3Mgr: S3Manager): Promi
 
   let policyKind: 'identity-based' | 'bucket-policy';
   if (principalType === 'group') {
-    showInfo('IAM groups cannot be bucket policy principals; using an identity-based inline policy.');
+    showInfo(
+      'IAM groups cannot be bucket policy principals; using an identity-based inline policy.',
+    );
     policyKind = 'identity-based';
   } else {
     policyKind = await promptSelect<'identity-based' | 'bucket-policy'>({
       message: 'Policy attachment method:',
       options: [
-        { value: 'identity-based', label: `Identity-based policy on ${principalType} ${principalName}` },
+        {
+          value: 'identity-based',
+          label: `Identity-based policy on ${principalType} ${principalName}`,
+        },
         { value: 'bucket-policy', label: `S3 Bucket Policy on ${bucketName} (merged safely)` },
       ],
     });
@@ -421,7 +453,10 @@ async function manageS3PermissionsFlow(ctx: AppContext, s3Mgr: S3Manager): Promi
     requireTls,
   });
 
-  p.note(JSON.stringify(doc, null, 2), 'Generated Managed Policy Statements (Preserving Unrelated Statements)');
+  p.note(
+    JSON.stringify(doc, null, 2),
+    'Generated Managed Policy Statements (Preserving Unrelated Statements)',
+  );
 
   const confirm = await promptConfirm('Merge and apply these permissions?', false);
   if (!confirm) return;
@@ -432,12 +467,7 @@ async function manageS3PermissionsFlow(ctx: AppContext, s3Mgr: S3Manager): Promi
       resourceType: 's3',
       resourceId: bucketName,
       changesSummary: doc,
-      fn: () =>
-        s3Mgr.mergeAndPutBucketPolicy(
-          bucketName,
-          doc,
-          `${MANAGED_SID_PREFIX}S3`,
-        ),
+      fn: () => s3Mgr.mergeAndPutBucketPolicy(bucketName, doc, `${MANAGED_SID_PREFIX}S3`),
     });
     showSuccess(
       `Bucket policy updated: ${mergeRes.addedManagedCount} added, ${mergeRes.preservedStatementsCount} unrelated statement(s) preserved.`,
@@ -472,7 +502,10 @@ async function updateS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
   const updateSection = await promptSelect({
     message: `Select S3 setting to update on ${bucketName}:`,
     options: [
-      { value: 'core', label: 'Versioning, Encryption, Public Access Block & Transfer Acceleration' },
+      {
+        value: 'core',
+        label: 'Versioning, Encryption, Public Access Block & Transfer Acceleration',
+      },
       { value: 'cors', label: 'CORS Rules' },
       { value: 'lifecycle', label: 'Lifecycle Rules' },
       { value: 'logging', label: 'Server Access Logging' },
@@ -540,7 +573,10 @@ async function updateS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
       transferAcceleration: accel,
     };
 
-    p.note(renderYamlDiff(beforeView, afterView, `s3://${bucketName}`), 'Proposed S3 Configuration Diff');
+    p.note(
+      renderYamlDiff(beforeView, afterView, `s3://${bucketName}`),
+      'Proposed S3 Configuration Diff',
+    );
     if (!(await promptConfirm(`Apply changes to ${bucketName}?`, false))) return;
 
     await ctx.executor.execute({
@@ -587,7 +623,10 @@ async function updateS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
               MaxAgeSeconds: 3600,
             },
           ];
-    p.note(renderYamlDiff(current.corsRules, nextCors ?? [], `s3://${bucketName} CORS`), 'CORS Diff');
+    p.note(
+      renderYamlDiff(current.corsRules, nextCors ?? [], `s3://${bucketName} CORS`),
+      'CORS Diff',
+    );
     if (!(await promptConfirm('Apply CORS update?', false))) return;
     await ctx.executor.execute({
       operation: 'UpdateS3Cors',
@@ -618,7 +657,12 @@ async function updateS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
                 Status: 'Enabled' as const,
                 Filter: { Prefix: '' },
                 NoncurrentVersionExpiration: {
-                  NoncurrentDays: Number(await promptText({ message: 'Noncurrent expiration days:', defaultValue: '90' })),
+                  NoncurrentDays: Number(
+                    await promptText({
+                      message: 'Noncurrent expiration days:',
+                      defaultValue: '90',
+                    }),
+                  ),
                 },
               },
             ]
@@ -630,7 +674,10 @@ async function updateS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
                 Transitions: [{ Days: 30, StorageClass: 'STANDARD_IA' as const }],
               },
             ];
-    p.note(renderYamlDiff(current.lifecycleRules, nextRules ?? [], `s3://${bucketName} Lifecycle`), 'Lifecycle Diff');
+    p.note(
+      renderYamlDiff(current.lifecycleRules, nextRules ?? [], `s3://${bucketName} Lifecycle`),
+      'Lifecycle Diff',
+    );
     if (!(await promptConfirm('Apply lifecycle update?', false))) return;
     await ctx.executor.execute({
       operation: 'UpdateS3Lifecycle',
@@ -643,7 +690,10 @@ async function updateS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
   }
 
   if (updateSection === 'logging') {
-    const enable = await promptConfirm('Enable Server Access Logging?', Boolean(current.accessLogging));
+    const enable = await promptConfirm(
+      'Enable Server Access Logging?',
+      Boolean(current.accessLogging),
+    );
     const nextLogging = enable
       ? {
           targetBucket: await promptText({
@@ -656,7 +706,10 @@ async function updateS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
           }),
         }
       : null;
-    p.note(renderYamlDiff(current.accessLogging, nextLogging, `s3://${bucketName} Logging`), 'Logging Diff');
+    p.note(
+      renderYamlDiff(current.accessLogging, nextLogging, `s3://${bucketName} Logging`),
+      'Logging Diff',
+    );
     if (!(await promptConfirm('Apply access logging update?', false))) return;
     await ctx.executor.execute({
       operation: 'UpdateS3Logging',
@@ -672,8 +725,14 @@ async function updateS3BucketFlow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
     const enable = await promptConfirm('Enable Static Website Hosting?', current.websiteEnabled);
     const nextWeb = enable
       ? {
-          indexDocument: await promptText({ message: 'Index document:', defaultValue: 'index.html' }),
-          errorDocument: await promptText({ message: 'Error document:', defaultValue: 'error.html' }),
+          indexDocument: await promptText({
+            message: 'Index document:',
+            defaultValue: 'index.html',
+          }),
+          errorDocument: await promptText({
+            message: 'Error document:',
+            defaultValue: 'error.html',
+          }),
         }
       : null;
     if (!(await promptConfirm('Apply website configuration update?', false))) return;
@@ -722,7 +781,10 @@ async function exportImportS3Flow(ctx: AppContext, s3Mgr: S3Manager): Promise<vo
     const filePath = await promptText({ message: 'Path to S3 YAML config file:' });
     const loaded = ctx.configManager.readYamlSafe<S3CreateConfig>(filePath);
     p.note(JSON.stringify(loaded, null, 2), 'Imported S3 Configuration');
-    const createNow = await promptConfirm(`Create bucket "${loaded.bucketName}" from imported config?`, false);
+    const createNow = await promptConfirm(
+      `Create bucket "${loaded.bucketName}" from imported config?`,
+      false,
+    );
     if (createNow) {
       await ctx.executor.execute({
         operation: 'CreateS3BucketFromConfig',

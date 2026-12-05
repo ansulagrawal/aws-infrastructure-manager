@@ -1,9 +1,9 @@
 import ora from 'ora';
-import { AppContext } from './app.js';
-import { promptConfirm, promptSelect } from './prompts.js';
-import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from './display.js';
 import { collectLiveInfrastructureOverview } from '../aws/discovery/live-overview.js';
-import { startDashboardServer, DashboardServerHandle } from '../dashboard/server.js';
+import { type DashboardServerHandle, startDashboardServer } from '../dashboard/server.js';
+import type { AppContext } from './app.js';
+import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from './display.js';
+import { promptConfirm, promptSelect } from './prompts.js';
 
 let activeDashboard: DashboardServerHandle | null = null;
 
@@ -22,21 +22,36 @@ export async function runLiveOverviewWizard(ctx: AppContext): Promise<void> {
       showWarning(err);
     }
 
-    showKeyValue(`Live AWS Infrastructure Summary (${overview.session.accountId} / ${overview.session.region})`, [
-      ['Running EC2 Instances', `${overview.summary.runningEc2Count} / ${overview.summary.totalEc2Count}`],
-      ['ECS Clusters / Services', `${overview.summary.ecsClustersCount} cluster(s) / ${overview.summary.ecsServicesCount} service(s)`],
-      ['ECS Running Tasks', overview.summary.ecsRunningTasksCount],
-      ['RDS Databases', overview.summary.rdsInstancesCount],
-      ['Lambda Functions', overview.summary.lambdaFunctionsCount],
-      ['SQS Queues / SNS Topics', `${overview.summary.sqsQueuesCount} queue(s) / ${overview.summary.snsTopicsCount} topic(s)`],
-      ['CloudFront Distributions', overview.summary.cloudFrontDistributionsCount],
-      ['Application Load Balancers', overview.summary.albCount],
-      ['S3 Buckets (Account)', overview.summary.s3BucketsCount],
-      ['VPCs (Region)', overview.summary.vpcsCount],
-      ['Managed CFN Stacks', overview.summary.managedStacksCount],
-      ['Local Deployments', overview.summary.localDeploymentsCount],
-      ['Local Web Dashboard', activeDashboard ? `Running at ${activeDashboard.url}` : 'Not running'],
-    ]);
+    showKeyValue(
+      `Live AWS Infrastructure Summary (${overview.session.accountId} / ${overview.session.region})`,
+      [
+        [
+          'Running EC2 Instances',
+          `${overview.summary.runningEc2Count} / ${overview.summary.totalEc2Count}`,
+        ],
+        [
+          'ECS Clusters / Services',
+          `${overview.summary.ecsClustersCount} cluster(s) / ${overview.summary.ecsServicesCount} service(s)`,
+        ],
+        ['ECS Running Tasks', overview.summary.ecsRunningTasksCount],
+        ['RDS Databases', overview.summary.rdsInstancesCount],
+        ['Lambda Functions', overview.summary.lambdaFunctionsCount],
+        [
+          'SQS Queues / SNS Topics',
+          `${overview.summary.sqsQueuesCount} queue(s) / ${overview.summary.snsTopicsCount} topic(s)`,
+        ],
+        ['CloudFront Distributions', overview.summary.cloudFrontDistributionsCount],
+        ['Application Load Balancers', overview.summary.albCount],
+        ['S3 Buckets (Account)', overview.summary.s3BucketsCount],
+        ['VPCs (Region)', overview.summary.vpcsCount],
+        ['Managed CFN Stacks', overview.summary.managedStacksCount],
+        ['Local Deployments', overview.summary.localDeploymentsCount],
+        [
+          'Local Web Dashboard',
+          activeDashboard ? `Running at ${activeDashboard.url}` : 'Not running',
+        ],
+      ],
+    );
 
     if (overview.ecsServices.length > 0) {
       showTable(
@@ -92,7 +107,9 @@ export async function runLiveOverviewWizard(ctx: AppContext): Promise<void> {
           lb.scheme,
           lb.state,
           lb.dnsName,
-          lb.targetGroups.map((tg) => `${tg.name} (${tg.healthyCount}/${tg.totalTargets} healthy)`).join(', ') || '-',
+          lb.targetGroups
+            .map((tg) => `${tg.name} (${tg.healthyCount}/${tg.totalTargets} healthy)`)
+            .join(', ') || '-',
         ]),
       );
     }
@@ -147,7 +164,10 @@ export async function runLiveOverviewWizard(ctx: AppContext): Promise<void> {
         { value: 'refresh', label: 'Refresh Live Status' },
         activeDashboard
           ? { value: 'stop-web', label: `Stop Local Web Control Plane (${activeDashboard.url})` }
-          : { value: 'start-web', label: 'Launch Full Local Web Control Plane (http://127.0.0.1:4310)' },
+          : {
+              value: 'start-web',
+              label: 'Launch Full Local Web Control Plane (http://127.0.0.1:4310)',
+            },
         { value: 'back', label: 'Back to Main Menu' },
       ],
     });

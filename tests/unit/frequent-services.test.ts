@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CloudFrontManager } from '../../src/resources/cloudfront/cloudfront-manager.js';
 import { CloudWatchLogsManager } from '../../src/resources/cloudwatch/logs-manager.js';
-import { SecretsAndSsmManager } from '../../src/resources/secrets-ssm/secrets-ssm-manager.js';
+import { EcsManager } from '../../src/resources/ecs/ecs-manager.js';
 import { LambdaManager } from '../../src/resources/lambda/lambda-manager.js';
 import { SqsSnsManager } from '../../src/resources/messaging/sqs-sns-manager.js';
-import { CloudFrontManager } from '../../src/resources/cloudfront/cloudfront-manager.js';
-import { EcsManager } from '../../src/resources/ecs/ecs-manager.js';
+import { SecretsAndSsmManager } from '../../src/resources/secrets-ssm/secrets-ssm-manager.js';
 
 describe('Frequently Used AWS Operational Services', () => {
   it('queries CloudWatch Logs and sets retention policies', async () => {
@@ -29,7 +29,10 @@ describe('Frequently Used AWS Operational Services', () => {
     const mockSecrets = {
       send: vi.fn(async (cmd: { constructor: { name: string } }) => {
         if (cmd.constructor.name === 'CreateSecretCommand') {
-          return { ARN: 'arn:aws:secretsmanager:ap-south-1:123456789012:secret:app/key', Name: 'app/key' };
+          return {
+            ARN: 'arn:aws:secretsmanager:ap-south-1:123456789012:secret:app/key',
+            Name: 'app/key',
+          };
         }
         return {};
       }),
@@ -48,7 +51,11 @@ describe('Frequently Used AWS Operational Services', () => {
     const created = await mgr.createSecret({ name: 'app/key', secretString: 'secret' });
     expect(created.arn).toContain('secretsmanager');
 
-    const ver = await mgr.putParameter({ name: '/prod/api/KEY', value: 'abc', type: 'SecureString' });
+    const ver = await mgr.putParameter({
+      name: '/prod/api/KEY',
+      value: 'abc',
+      type: 'SecureString',
+    });
     expect(ver).toBe(3);
     const got = await mgr.getParameterValue('/prod/api/KEY', true);
     expect(got.value).toBe('dec-val');
@@ -57,23 +64,26 @@ describe('Frequently Used AWS Operational Services', () => {
   it('updates Lambda configuration merging existing env vars and decodes invoke tail logs', async () => {
     let updatedEnv: Record<string, string> | undefined;
     const mockLambda = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        if (cmd.constructor.name === 'GetFunctionConfigurationCommand') {
-          return { Environment: { Variables: { EXISTING: '1' } } };
-        }
-        if (cmd.constructor.name === 'UpdateFunctionConfigurationCommand') {
-          updatedEnv = (cmd.input['Environment'] as { Variables: Record<string, string> })?.Variables;
-          return { FunctionName: 'worker' };
-        }
-        if (cmd.constructor.name === 'InvokeCommand') {
-          return {
-            StatusCode: 200,
-            Payload: Buffer.from('{"ok":true}'),
-            LogResult: Buffer.from('START RequestId').toString('base64'),
-          };
-        }
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          if (cmd.constructor.name === 'GetFunctionConfigurationCommand') {
+            return { Environment: { Variables: { EXISTING: '1' } } };
+          }
+          if (cmd.constructor.name === 'UpdateFunctionConfigurationCommand') {
+            updatedEnv = (cmd.input['Environment'] as { Variables: Record<string, string> })
+              ?.Variables;
+            return { FunctionName: 'worker' };
+          }
+          if (cmd.constructor.name === 'InvokeCommand') {
+            return {
+              StatusCode: 200,
+              Payload: Buffer.from('{"ok":true}'),
+              LogResult: Buffer.from('START RequestId').toString('base64'),
+            };
+          }
+          return {};
+        },
+      ),
     };
 
     const mgr = new LambdaManager(mockLambda as never);
@@ -92,26 +102,36 @@ describe('Frequently Used AWS Operational Services', () => {
   it('creates SQS queues with DLQ RedrivePolicy and manages SNS subscriptions', async () => {
     let mainQueueAttrs: Record<string, string> | undefined;
     const mockSqs = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        if (cmd.constructor.name === 'CreateQueueCommand') {
-          const name = cmd.input['QueueName'] as string;
-          if (!name.includes('dlq')) {
-            mainQueueAttrs = cmd.input['Attributes'] as Record<string, string>;
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          if (cmd.constructor.name === 'CreateQueueCommand') {
+            const name = cmd.input['QueueName'] as string;
+            if (!name.includes('dlq')) {
+              mainQueueAttrs = cmd.input['Attributes'] as Record<string, string>;
+            }
+            return { QueueUrl: `https://sqs.ap-south-1.amazonaws.com/123456789012/${name}` };
           }
-          return { QueueUrl: `https://sqs.ap-south-1.amazonaws.com/123456789012/${name}` };
-        }
-        if (cmd.constructor.name === 'GetQueueAttributesCommand') {
-          return { Attributes: { QueueArn: 'arn:aws:sqs:ap-south-1:123456789012:jobs-dlq.fifo' } };
-        }
-        return {};
-      }),
+          if (cmd.constructor.name === 'GetQueueAttributesCommand') {
+            return {
+              Attributes: { QueueArn: 'arn:aws:sqs:ap-south-1:123456789012:jobs-dlq.fifo' },
+            };
+          }
+          return {};
+        },
+      ),
     };
     const mockSns = {
-      send: vi.fn(async () => ({ SubscriptionArn: 'arn:aws:sns:ap-south-1:123456789012:alerts:sub1' })),
+      send: vi.fn(async () => ({
+        SubscriptionArn: 'arn:aws:sns:ap-south-1:123456789012:alerts:sub1',
+      })),
     };
 
     const mgr = new SqsSnsManager(mockSqs as never, mockSns as never);
-    const created = await mgr.createQueue({ name: 'jobs', fifo: true, createDeadLetterQueue: true });
+    const created = await mgr.createQueue({
+      name: 'jobs',
+      fifo: true,
+      createDeadLetterQueue: true,
+    });
     expect(created.queueUrl).toContain('jobs.fifo');
     expect(created.dlqUrl).toContain('jobs-dlq.fifo');
     expect(mainQueueAttrs?.['RedrivePolicy']).toContain('jobs-dlq.fifo');

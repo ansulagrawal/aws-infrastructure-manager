@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  RdsManager,
   assessRdsModificationImpact,
   generateStrongPassword,
   getDefaultPortForEngine,
+  RdsManager,
 } from '../../src/resources/rds/rds-manager.js';
 
 describe('Phase 5 RDS Management', () => {

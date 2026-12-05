@@ -1,5 +1,5 @@
 import { ValidationError } from '../utils/errors.js';
-import { S3_PERMISSION_PRESETS, S3PermissionPreset } from './permission-presets.js';
+import { S3_PERMISSION_PRESETS, type S3PermissionPreset } from './permission-presets.js';
 
 export const MANAGED_SID_PREFIX = 'AwsInfraMgr_';
 
@@ -30,12 +30,16 @@ export interface GenerateS3PolicyOptions {
   requireTls?: boolean;
 }
 
-export function buildS3ResourceArns(bucketName: string, objectPrefix?: string): {
+export function buildS3ResourceArns(
+  bucketName: string,
+  objectPrefix?: string,
+): {
   bucketArn: string;
   objectArn: string;
 } {
   const cleanPrefix = objectPrefix ? objectPrefix.replace(/^\/+/, '') : '*';
-  const normalizedObjectSuffix = cleanPrefix === '*' ? '*' : cleanPrefix.endsWith('*') ? cleanPrefix : `${cleanPrefix}*`;
+  const normalizedObjectSuffix =
+    cleanPrefix === '*' ? '*' : cleanPrefix.endsWith('*') ? cleanPrefix : `${cleanPrefix}*`;
   return {
     bucketArn: `arn:aws:s3:::${bucketName}`,
     objectArn: `arn:aws:s3:::${bucketName}/${normalizedObjectSuffix}`,
@@ -62,7 +66,9 @@ export function generateS3PolicyDocument(options: GenerateS3PolicyOptions): IamP
       : S3_PERMISSION_PRESETS[options.preset];
 
   if (actions.bucketActions.length === 0 && actions.objectActions.length === 0) {
-    throw new ValidationError('At least one bucket-level or object-level S3 action must be selected.');
+    throw new ValidationError(
+      'At least one bucket-level or object-level S3 action must be selected.',
+    );
   }
 
   const { bucketArn, objectArn } = buildS3ResourceArns(options.bucketName, options.objectPrefix);
@@ -116,7 +122,10 @@ export function generateS3PolicyDocument(options: GenerateS3PolicyOptions): IamP
   };
 }
 
-export function generateLeastPrivilegeSecretsPolicy(secretArns: string[], kmsKeyArn?: string): IamPolicyDocument {
+export function generateLeastPrivilegeSecretsPolicy(
+  secretArns: string[],
+  kmsKeyArn?: string,
+): IamPolicyDocument {
   const statements: IamStatement[] = [
     {
       Sid: `${MANAGED_SID_PREFIX}ReadSecrets`,

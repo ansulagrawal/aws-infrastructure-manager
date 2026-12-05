@@ -1,18 +1,18 @@
 import {
-  CloudFrontClient,
-  ListDistributionsCommand,
-  GetDistributionCommand,
-  CreateInvalidationCommand,
-  GetInvalidationCommand,
-  ListInvalidationsCommand,
-  CreateOriginAccessControlCommand,
-  ListOriginAccessControlsCommand,
+  type CloudFrontClient,
   CreateDistributionCommand,
+  CreateInvalidationCommand,
+  CreateOriginAccessControlCommand,
+  type Distribution,
+  type DistributionSummary,
+  GetDistributionCommand,
   GetDistributionConfigCommand,
+  GetInvalidationCommand,
+  type InvalidationSummary,
+  ListDistributionsCommand,
+  ListInvalidationsCommand,
+  ListOriginAccessControlsCommand,
   UpdateDistributionCommand,
-  DistributionSummary,
-  Distribution,
-  InvalidationSummary,
 } from '@aws-sdk/client-cloudfront';
 import { classifyAwsError } from '../../utils/errors.js';
 
@@ -70,7 +70,10 @@ export class CloudFrontManager {
     }
   }
 
-  public async getInvalidationStatus(distributionId: string, invalidationId: string): Promise<string> {
+  public async getInvalidationStatus(
+    distributionId: string,
+    invalidationId: string,
+  ): Promise<string> {
     try {
       const res = await this.cf.send(
         new GetInvalidationCommand({ DistributionId: distributionId, Id: invalidationId }),
@@ -173,7 +176,7 @@ export class CloudFrontManager {
               CachePolicyId: CLOUDFRONT_CACHING_OPTIMIZED_POLICY_ID,
             },
             CustomErrorResponses:
-              options.spaRoutingFallback ?? true
+              (options.spaRoutingFallback ?? true)
                 ? {
                     Quantity: 2,
                     Items: [
@@ -221,11 +224,15 @@ export class CloudFrontManager {
     comment?: string;
   }): Promise<Distribution> {
     try {
-      const cfgRes = await this.cf.send(new GetDistributionConfigCommand({ Id: options.distributionId }));
+      const cfgRes = await this.cf.send(
+        new GetDistributionConfigCommand({ Id: options.distributionId }),
+      );
       const current = cfgRes.DistributionConfig;
       const eTag = cfgRes.ETag;
       if (!current || !eTag) {
-        throw new Error(`Unable to load DistributionConfig and ETag for ${options.distributionId}.`);
+        throw new Error(
+          `Unable to load DistributionConfig and ETag for ${options.distributionId}.`,
+        );
       }
 
       const hasAliases = Boolean(options.aliases && options.aliases.length > 0);
@@ -253,8 +260,18 @@ export class CloudFrontManager {
               ? {
                   Quantity: 2,
                   Items: [
-                    { ErrorCode: 403, ResponsePagePath: '/index.html', ResponseCode: '200', ErrorCachingMinTTL: 10 },
-                    { ErrorCode: 404, ResponsePagePath: '/index.html', ResponseCode: '200', ErrorCachingMinTTL: 10 },
+                    {
+                      ErrorCode: 403,
+                      ResponsePagePath: '/index.html',
+                      ResponseCode: '200',
+                      ErrorCachingMinTTL: 10,
+                    },
+                    {
+                      ErrorCode: 404,
+                      ResponsePagePath: '/index.html',
+                      ResponseCode: '200',
+                      ErrorCachingMinTTL: 10,
+                    },
                   ],
                 }
               : { Quantity: 0 },
@@ -268,7 +285,9 @@ export class CloudFrontManager {
         }),
       );
       if (!res.Distribution) {
-        throw new Error(`UpdateDistribution did not return Distribution for ${options.distributionId}.`);
+        throw new Error(
+          `UpdateDistribution did not return Distribution for ${options.distributionId}.`,
+        );
       }
       return res.Distribution;
     } catch (error) {

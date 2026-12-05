@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import {
+import type {
   ApplicationBlueprint,
   DeploymentManifest,
   ManagedResourceRef,
 } from '../config/schemas/index.js';
 import { DependencyGraph } from '../core/dependency-engine.js';
+import type { StackTemplateInput } from '../orchestration/templates/application-stack-template.js';
 import { validateFargateCpuMemory } from '../resources/ecs/ecs-manager.js';
-import { StackTemplateInput } from '../orchestration/templates/application-stack-template.js';
 
 export function buildBlueprintDependencyGraph(
   blueprint: ApplicationBlueprint,
@@ -17,7 +17,8 @@ export function buildBlueprintDependencyGraph(
   const env = blueprint.application.environment;
 
   // 1. VPC & Subnets
-  const vpcId = blueprint.network.useExistingVpc && existing.vpcId ? existing.vpcId : `${appName}-${env}-vpc`;
+  const vpcId =
+    blueprint.network.useExistingVpc && existing.vpcId ? existing.vpcId : `${appName}-${env}-vpc`;
   graph.addNode({
     id: 'vpc',
     type: 'vpc',
@@ -31,7 +32,9 @@ export function buildBlueprintDependencyGraph(
   graph.addNode({
     id: 'subnets',
     type: 'subnet',
-    label: blueprint.network.useExistingVpc ? 'existing subnets' : 'public + private-app + private-db subnets',
+    label: blueprint.network.useExistingVpc
+      ? 'existing subnets'
+      : 'public + private-app + private-db subnets',
     action: blueprint.network.useExistingVpc ? 'reuse' : 'create',
     ownership: blueprint.network.useExistingVpc ? 'reused-external' : 'cloudformation-managed',
     dependsOn: ['vpc'],
@@ -129,7 +132,9 @@ export function buildBlueprintDependencyGraph(
         type: 'ecr',
         label: blueprint.compute.image.repository,
         action: blueprint.compute.image.useExistingEcr ? 'reuse' : 'create',
-        ownership: blueprint.compute.image.useExistingEcr ? 'reused-external' : 'cloudformation-managed',
+        ownership: blueprint.compute.image.useExistingEcr
+          ? 'reused-external'
+          : 'cloudformation-managed',
         dependsOn: [],
       });
     }
@@ -139,7 +144,9 @@ export function buildBlueprintDependencyGraph(
       type: 'ecs-cluster',
       label: existing.ecsClusterName ?? `${appName}-${env}-cluster`,
       action: blueprint.compute.useExistingCluster ? 'reuse' : 'create',
-      ownership: blueprint.compute.useExistingCluster ? 'reused-external' : 'cloudformation-managed',
+      ownership: blueprint.compute.useExistingCluster
+        ? 'reused-external'
+        : 'cloudformation-managed',
       shared: blueprint.compute.useExistingCluster,
       dependsOn: [],
     });
@@ -193,7 +200,11 @@ export function buildBlueprintDependencyGraph(
   }
 
   // 8. Route 53 DNS
-  if (blueprint.network.alb?.domain?.enabled && blueprint.network.alb.domain.hostname && existing.hostedZoneId) {
+  if (
+    blueprint.network.alb?.domain?.enabled &&
+    blueprint.network.alb.domain.hostname &&
+    existing.hostedZoneId
+  ) {
     graph.addNode({
       id: 'route53-record',
       type: 'route53-record',

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { AwsSession } from '../../src/core/aws-session.js';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
 import { InfrastructureDiscovery } from '../../src/aws/discovery/infrastructure-discovery.js';
+import { AwsSession } from '../../src/core/aws-session.js';
 
 /**
  * Optional read-only integration test.

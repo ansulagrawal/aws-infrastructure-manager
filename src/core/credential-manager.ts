@@ -1,19 +1,19 @@
+import { GetRoleCredentialsCommand, SSOClient } from '@aws-sdk/client-sso';
 import {
+  CreateTokenCommand,
+  RegisterClientCommand,
+  SSOOIDCClient,
+  StartDeviceAuthorizationCommand,
+} from '@aws-sdk/client-sso-oidc';
+import {
+  fromContainerMetadata,
   fromEnv,
   fromIni,
+  fromInstanceMetadata,
   fromNodeProviderChain,
   fromSSO,
-  fromContainerMetadata,
-  fromInstanceMetadata,
 } from '@aws-sdk/credential-providers';
 import { loadSharedConfigFiles } from '@smithy/shared-ini-file-loader';
-import {
-  SSOOIDCClient,
-  RegisterClientCommand,
-  StartDeviceAuthorizationCommand,
-  CreateTokenCommand,
-} from '@aws-sdk/client-sso-oidc';
-import { SSOClient, GetRoleCredentialsCommand } from '@aws-sdk/client-sso';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
 import { CredentialError } from '../utils/errors.js';
 
@@ -78,7 +78,9 @@ export class CredentialManager {
 
         const ssoStartUrl = cfg['sso_start_url'] ?? ssoSessionData['sso_start_url'];
         const ssoRegion = cfg['sso_region'] ?? ssoSessionData['sso_region'];
-        const isSso = Boolean(ssoStartUrl || cfg['sso_account_id'] || cfg['sso_role_name'] || ssoSessionName);
+        const isSso = Boolean(
+          ssoStartUrl || cfg['sso_account_id'] || cfg['sso_role_name'] || ssoSessionName,
+        );
 
         profiles.push({
           name,
@@ -107,7 +109,10 @@ export class CredentialManager {
     if (process.env['AWS_WEB_IDENTITY_TOKEN_FILE'] && process.env['AWS_ROLE_ARN']) {
       return 'web-identity';
     }
-    if (process.env['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'] || process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI']) {
+    if (
+      process.env['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'] ||
+      process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI']
+    ) {
       return 'ecs-container';
     }
     if (process.env['AWS_PROFILE']) {
@@ -130,7 +135,10 @@ export class CredentialManager {
     };
   }
 
-  public async createProfileProvider(profileName: string, region?: string): Promise<CredentialResolution> {
+  public async createProfileProvider(
+    profileName: string,
+    region?: string,
+  ): Promise<CredentialResolution> {
     const profiles = await this.discoverProfiles();
     const profile = profiles.find((p) => p.name === profileName);
     const resolvedRegion = region ?? profile?.region;

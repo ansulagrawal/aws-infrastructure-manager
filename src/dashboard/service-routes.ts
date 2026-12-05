@@ -1,46 +1,46 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { RdsEcsConnector } from '../deployments/rds-ecs-connector.js';
 import {
-  ApiContext,
-  ApiResponse,
+  buildPresetSecurityGroupRules,
+  SecurityGroupManager,
+  type SecurityGroupPreset,
+  type SecurityGroupRuleSpec,
+} from '../networking/security-group-manager.js';
+import { SubnetManager } from '../networking/subnet-manager.js';
+import { VpcManager, type VpcPresetName } from '../networking/vpc-manager.js';
+import { IamDiscovery } from '../permissions/iam-discovery.js';
+import type { S3PermissionPreset } from '../permissions/permission-presets.js';
+import { generateS3PolicyDocument, MANAGED_SID_PREFIX } from '../permissions/policy-generator.js';
+import { AcmManager } from '../resources/acm/acm-manager.js';
+import { AlbManager } from '../resources/alb/alb-manager.js';
+import { CloudFrontManager } from '../resources/cloudfront/cloudfront-manager.js';
+import { CloudWatchLogsManager } from '../resources/cloudwatch/logs-manager.js';
+import { Ec2Manager, type LaunchEc2Config, type OsFamily } from '../resources/ec2/ec2-manager.js';
+import { EcrManager } from '../resources/ecr/ecr-manager.js';
+import { EcsManager } from '../resources/ecs/ecs-manager.js';
+import { IamManager } from '../resources/iam/iam-manager.js';
+import { LambdaManager } from '../resources/lambda/lambda-manager.js';
+import { SqsSnsManager } from '../resources/messaging/sqs-sns-manager.js';
+import {
+  assessRdsModificationImpact,
+  type CreateRdsConfig,
+  RdsManager,
+  type RdsModifyPlan,
+  type SupportedRdsEngine,
+} from '../resources/rds/rds-manager.js';
+import { Route53Manager } from '../resources/route53/route53-manager.js';
+import { type S3CreateConfig, S3Manager } from '../resources/s3/s3-manager.js';
+import { SecretsAndSsmManager } from '../resources/secrets-ssm/secrets-ssm-manager.js';
+import { TargetGroupManager } from '../resources/target-groups/target-group-manager.js';
+import {
+  type ApiContext,
+  type ApiResponse,
   assertDestructiveApiConfirmation,
   jsonResponse,
   parseJsonBody,
   runLoggedApiOperation,
 } from './api-helpers.js';
-import { S3Manager, S3CreateConfig } from '../resources/s3/s3-manager.js';
-import { IamDiscovery } from '../permissions/iam-discovery.js';
-import { IamManager } from '../resources/iam/iam-manager.js';
-import { generateS3PolicyDocument, MANAGED_SID_PREFIX } from '../permissions/policy-generator.js';
-import { S3PermissionPreset } from '../permissions/permission-presets.js';
-import { VpcManager, VpcPresetName } from '../networking/vpc-manager.js';
-import { SubnetManager } from '../networking/subnet-manager.js';
-import {
-  SecurityGroupManager,
-  SecurityGroupPreset,
-  SecurityGroupRuleSpec,
-  buildPresetSecurityGroupRules,
-} from '../networking/security-group-manager.js';
-import { Ec2Manager, LaunchEc2Config, OsFamily } from '../resources/ec2/ec2-manager.js';
-import {
-  RdsManager,
-  CreateRdsConfig,
-  RdsModifyPlan,
-  SupportedRdsEngine,
-  assessRdsModificationImpact,
-} from '../resources/rds/rds-manager.js';
-import { RdsEcsConnector } from '../deployments/rds-ecs-connector.js';
-import { EcsManager } from '../resources/ecs/ecs-manager.js';
-import { EcrManager } from '../resources/ecr/ecr-manager.js';
-import { AlbManager } from '../resources/alb/alb-manager.js';
-import { TargetGroupManager } from '../resources/target-groups/target-group-manager.js';
-import { AcmManager } from '../resources/acm/acm-manager.js';
-import { Route53Manager } from '../resources/route53/route53-manager.js';
-import { LambdaManager } from '../resources/lambda/lambda-manager.js';
-import { CloudWatchLogsManager } from '../resources/cloudwatch/logs-manager.js';
-import { SecretsAndSsmManager } from '../resources/secrets-ssm/secrets-ssm-manager.js';
-import { SqsSnsManager } from '../resources/messaging/sqs-sns-manager.js';
-import { CloudFrontManager } from '../resources/cloudfront/cloudfront-manager.js';
 
 /**
  * Handles all individual AWS service CRUD, lifecycle, permissions, and operational API routes.
@@ -96,7 +96,11 @@ export async function handleServiceApiRoute(
       return jsonResponse(200, { ok: true });
     }
     if (method === 'DELETE') {
-      const body = parseJsonBody<{ confirmAccountId?: string; confirmText?: string; emptyFirst?: boolean }>(bodyText);
+      const body = parseJsonBody<{
+        confirmAccountId?: string;
+        confirmText?: string;
+        emptyFirst?: boolean;
+      }>(bodyText);
       await assertDestructiveApiConfirmation({
         ctx,
         body,
@@ -144,7 +148,8 @@ export async function handleServiceApiRoute(
 
     const result = await runLoggedApiOperation({
       ctx,
-      operation: body.policyKind === 'bucket-policy' ? 'MergeS3BucketPolicy' : 'MergeIamInlineS3Policy',
+      operation:
+        body.policyKind === 'bucket-policy' ? 'MergeS3BucketPolicy' : 'MergeIamInlineS3Policy',
       resourceType: 's3',
       resourceId: bucketName,
       changesSummary: doc,
@@ -285,7 +290,11 @@ export async function handleServiceApiRoute(
           dbPort: body.dbPort,
           sourceSecurityGroupId: body.sourceSecurityGroupId,
         })
-      : { description: body.description ?? body.groupName, ingress: body.ingressRules ?? [], egress: [] };
+      : {
+          description: body.description ?? body.groupName,
+          ingress: body.ingressRules ?? [],
+          egress: [],
+        };
 
     const groupId = await runLoggedApiOperation({
       ctx,
@@ -478,7 +487,10 @@ export async function handleServiceApiRoute(
   // ---------------- RDS & RDS+ECS Connector ----------------
   const rdsMgr = new RdsManager(ctx.clients.rds(), ctx.clients.secretsManager());
   if (method === 'GET' && path === '/api/rds/instances') {
-    const [instances, clusters] = await Promise.all([rdsMgr.listInstances(), rdsMgr.listClusters()]);
+    const [instances, clusters] = await Promise.all([
+      rdsMgr.listInstances(),
+      rdsMgr.listClusters(),
+    ]);
     return jsonResponse(200, { instances, clusters });
   }
   if (method === 'GET' && path === '/api/rds/engines') {
@@ -565,7 +577,10 @@ export async function handleServiceApiRoute(
         else if (body.action === 'stop') await rdsMgr.stopInstance(identifier);
         else if (body.action === 'reboot') await rdsMgr.rebootInstance(identifier);
         else if (body.action === 'snapshot') {
-          await rdsMgr.createSnapshot(identifier, body.snapshotIdentifier ?? `${identifier}-snap-${Date.now()}`);
+          await rdsMgr.createSnapshot(
+            identifier,
+            body.snapshotIdentifier ?? `${identifier}-snap-${Date.now()}`,
+          );
         }
       },
     });
@@ -606,7 +621,11 @@ export async function handleServiceApiRoute(
   }
 
   // ---------------- ECS & ECR ----------------
-  const ecsMgr = new EcsManager(ctx.clients.ecs(), ctx.clients.cloudWatchLogs(), ctx.clients.autoScaling());
+  const ecsMgr = new EcsManager(
+    ctx.clients.ecs(),
+    ctx.clients.cloudWatchLogs(),
+    ctx.clients.autoScaling(),
+  );
   const ecrMgr = new EcrManager(ctx.clients.ecr());
 
   if (method === 'GET' && path === '/api/ecs/clusters') {
@@ -819,7 +838,11 @@ export async function handleServiceApiRoute(
     return jsonResponse(201, { ok: true, listener });
   }
   if (method === 'DELETE' && path === '/api/alb/load-balancers') {
-    const body = parseJsonBody<{ loadBalancerArn: string; confirmAccountId?: string; confirmText?: string }>(bodyText);
+    const body = parseJsonBody<{
+      loadBalancerArn: string;
+      confirmAccountId?: string;
+      confirmText?: string;
+    }>(bodyText);
     await assertDestructiveApiConfirmation({
       ctx,
       body,
@@ -851,7 +874,11 @@ export async function handleServiceApiRoute(
     return jsonResponse(201, { ok: true, targetGroup: tg });
   }
   if (method === 'DELETE' && path === '/api/target-groups') {
-    const body = parseJsonBody<{ targetGroupArn: string; confirmAccountId?: string; confirmText?: string }>(bodyText);
+    const body = parseJsonBody<{
+      targetGroupArn: string;
+      confirmAccountId?: string;
+      confirmText?: string;
+    }>(bodyText);
     await assertDestructiveApiConfirmation({
       ctx,
       body,
@@ -875,7 +902,9 @@ export async function handleServiceApiRoute(
     return jsonResponse(200, { certificates: await acmMgr.listCertificates() });
   }
   if (method === 'POST' && path === '/api/acm/certificates') {
-    const body = parseJsonBody<{ domainName: string; subjectAlternativeNames?: string[] }>(bodyText);
+    const body = parseJsonBody<{ domainName: string; subjectAlternativeNames?: string[] }>(
+      bodyText,
+    );
     const req = await runLoggedApiOperation({
       ctx,
       operation: 'RequestAcmCertificate',
@@ -939,7 +968,8 @@ export async function handleServiceApiRoute(
         resourceType: 'lambda',
         resourceId: fnName,
         changesSummary: body,
-        fn: () => lambdaMgr.updateConfiguration({ ...body, functionName: fnName, mergeEnvironment: true }),
+        fn: () =>
+          lambdaMgr.updateConfiguration({ ...body, functionName: fnName, mergeEnvironment: true }),
       });
       return jsonResponse(200, { ok: true, config: updated });
     }
@@ -1006,7 +1036,9 @@ export async function handleServiceApiRoute(
     return jsonResponse(200, { secrets: await secMgr.listSecrets() });
   }
   if (method === 'POST' && path === '/api/secrets') {
-    const body = parseJsonBody<{ name: string; description?: string; secretString: string }>(bodyText);
+    const body = parseJsonBody<{ name: string; description?: string; secretString: string }>(
+      bodyText,
+    );
     const res = await runLoggedApiOperation({
       ctx,
       operation: 'CreateSecret',
@@ -1043,14 +1075,23 @@ export async function handleServiceApiRoute(
     return jsonResponse(201, { ok: true, version });
   }
   if (method === 'POST' && path === '/api/ssm/parameters/reveal') {
-    const body = parseJsonBody<{ name: string; withDecryption?: boolean; confirmReveal: boolean }>(bodyText);
+    const body = parseJsonBody<{ name: string; withDecryption?: boolean; confirmReveal: boolean }>(
+      bodyText,
+    );
     if (!body.confirmReveal) {
       return jsonResponse(400, { ok: false, error: 'Explicit confirmReveal=true required.' });
     }
-    return jsonResponse(200, await secMgr.getParameterValue(body.name, Boolean(body.withDecryption)));
+    return jsonResponse(
+      200,
+      await secMgr.getParameterValue(body.name, Boolean(body.withDecryption)),
+    );
   }
   if (method === 'DELETE' && path === '/api/sqs/queues') {
-    const body = parseJsonBody<{ queueUrl: string; confirmAccountId?: string; confirmText?: string }>(bodyText);
+    const body = parseJsonBody<{
+      queueUrl: string;
+      confirmAccountId?: string;
+      confirmText?: string;
+    }>(bodyText);
     const queueName = body.queueUrl.split('/').pop() ?? body.queueUrl;
     await assertDestructiveApiConfirmation({
       ctx,
@@ -1088,7 +1129,9 @@ export async function handleServiceApiRoute(
     return jsonResponse(200, { queues: await msgMgr.listQueues() });
   }
   if (method === 'POST' && path === '/api/sqs/queues') {
-    const body = parseJsonBody<{ name: string; fifo: boolean; createDeadLetterQueue: boolean }>(bodyText);
+    const body = parseJsonBody<{ name: string; fifo: boolean; createDeadLetterQueue: boolean }>(
+      bodyText,
+    );
     const res = await runLoggedApiOperation({
       ctx,
       operation: 'CreateSqsQueue',
@@ -1100,7 +1143,9 @@ export async function handleServiceApiRoute(
     return jsonResponse(201, { ok: true, ...res });
   }
   if (method === 'POST' && path === '/api/sqs/send') {
-    const body = parseJsonBody<{ queueUrl: string; messageBody: string; messageGroupId?: string }>(bodyText);
+    const body = parseJsonBody<{ queueUrl: string; messageBody: string; messageGroupId?: string }>(
+      bodyText,
+    );
     const messageId = await runLoggedApiOperation({
       ctx,
       operation: 'SendSqsMessage',
@@ -1111,7 +1156,11 @@ export async function handleServiceApiRoute(
     return jsonResponse(200, { ok: true, messageId });
   }
   if (method === 'POST' && path === '/api/sqs/purge') {
-    const body = parseJsonBody<{ queueUrl: string; confirmAccountId?: string; confirmText?: string }>(bodyText);
+    const body = parseJsonBody<{
+      queueUrl: string;
+      confirmAccountId?: string;
+      confirmText?: string;
+    }>(bodyText);
     const queueName = body.queueUrl.split('/').pop() ?? body.queueUrl;
     await assertDestructiveApiConfirmation({
       ctx,

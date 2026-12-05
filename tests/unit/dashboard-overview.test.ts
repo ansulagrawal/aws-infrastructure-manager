@@ -1,11 +1,11 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ConfigManager } from '../../src/config/config-manager.js';
-import { AwsSession } from '../../src/core/aws-session.js';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
 import { collectLiveInfrastructureOverview } from '../../src/aws/discovery/live-overview.js';
+import { ConfigManager } from '../../src/config/config-manager.js';
+import { AwsSession } from '../../src/core/aws-session.js';
 import { createDashboardRouteHandler } from '../../src/dashboard/server.js';
 
 describe('Live Overview & Optional Read-Only Dashboard', () => {
@@ -66,7 +66,8 @@ describe('Live Overview & Optional Read-Only Dashboard', () => {
 
     const mockEcs = {
       send: vi.fn(async (cmd: { constructor: { name: string } }) => {
-        if (cmd.constructor.name === 'ListClustersCommand') return { clusterArns: ['arn:cluster/prod'] };
+        if (cmd.constructor.name === 'ListClustersCommand')
+          return { clusterArns: ['arn:cluster/prod'] };
         if (cmd.constructor.name === 'DescribeClustersCommand') {
           return { clusters: [{ clusterName: 'prod', status: 'ACTIVE', activeServicesCount: 1 }] };
         }
@@ -205,10 +206,18 @@ describe('Live Overview & Optional Read-Only Dashboard', () => {
     const overview = JSON.parse(overviewRes.body) as { summary: { ecsRunningTasksCount: number } };
     expect(overview.summary.ecsRunningTasksCount).toBe(2);
 
-    const badRegionRes = await handle('POST', '/api/region', JSON.stringify({ region: 'not-a-region' }));
+    const badRegionRes = await handle(
+      'POST',
+      '/api/region',
+      JSON.stringify({ region: 'not-a-region' }),
+    );
     expect(badRegionRes.statusCode).toBe(400);
 
-    const okRegionRes = await handle('POST', '/api/region', JSON.stringify({ region: 'us-east-1' }));
+    const okRegionRes = await handle(
+      'POST',
+      '/api/region',
+      JSON.stringify({ region: 'us-east-1' }),
+    );
     expect(okRegionRes.statusCode).toBe(200);
     expect(JSON.parse(okRegionRes.body)).toEqual({ ok: true, region: 'us-east-1' });
   });

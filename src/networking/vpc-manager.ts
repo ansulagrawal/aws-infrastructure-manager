@@ -1,33 +1,33 @@
 import {
-  EC2Client,
-  DescribeVpcsCommand,
+  AllocateAddressCommand,
+  AssociateRouteTableCommand,
+  AttachInternetGatewayCommand,
+  CreateInternetGatewayCommand,
+  CreateNatGatewayCommand,
+  CreateRouteCommand,
+  CreateRouteTableCommand,
+  CreateVpcCommand,
+  CreateVpcEndpointCommand,
+  DeleteInternetGatewayCommand,
+  DeleteNatGatewayCommand,
+  DeleteRouteTableCommand,
+  DeleteSubnetCommand,
+  DeleteVpcCommand,
   DescribeInternetGatewaysCommand,
   DescribeNatGatewaysCommand,
-  DescribeRouteTablesCommand,
   DescribeNetworkAclsCommand,
+  DescribeRouteTablesCommand,
   DescribeVpcEndpointsCommand,
-  CreateVpcCommand,
-  ModifyVpcAttributeCommand,
-  CreateInternetGatewayCommand,
-  AttachInternetGatewayCommand,
-  CreateRouteTableCommand,
-  CreateRouteCommand,
-  AssociateRouteTableCommand,
-  AllocateAddressCommand,
-  CreateNatGatewayCommand,
-  CreateVpcEndpointCommand,
-  DeleteVpcCommand,
-  DeleteSubnetCommand,
-  DeleteInternetGatewayCommand,
+  DescribeVpcsCommand,
   DetachInternetGatewayCommand,
-  DeleteRouteTableCommand,
-  DeleteNatGatewayCommand,
-  Vpc,
+  type EC2Client,
+  ModifyVpcAttributeCommand,
+  type Vpc,
 } from '@aws-sdk/client-ec2';
+import { pollWithBackoff } from '../core/execution-engine.js';
 import { classifyAwsError } from '../utils/errors.js';
 import { normalizeTags, toAwsTags } from '../utils/format.js';
-import { SubnetManager, VpcTopology } from './subnet-manager.js';
-import { pollWithBackoff } from '../core/execution-engine.js';
+import { SubnetManager, type VpcTopology } from './subnet-manager.js';
 
 export type VpcPresetName = 'simple' | 'cost-optimized' | 'highly-available';
 
@@ -54,7 +54,10 @@ export interface CreatedVpcTopology {
   s3EndpointId?: string;
 }
 
-export function derivePresetSubnetCidrs(vpcCidr: string, azCount: number): {
+export function derivePresetSubnetCidrs(
+  vpcCidr: string,
+  azCount: number,
+): {
   publicCidrs: string[];
   privateAppCidrs: string[];
   privateDbCidrs: string[];
@@ -84,7 +87,15 @@ export class VpcManager {
     this.subnetMgr = new SubnetManager(ec2);
   }
 
-  public async listVpcs(): Promise<Array<{ vpcId: string; cidrBlock: string; isDefault: boolean; name?: string; tags: Record<string, string> }>> {
+  public async listVpcs(): Promise<
+    Array<{
+      vpcId: string;
+      cidrBlock: string;
+      isDefault: boolean;
+      name?: string;
+      tags: Record<string, string>;
+    }>
+  > {
     try {
       const res = await this.ec2.send(new DescribeVpcsCommand({}));
       return (res.Vpcs ?? []).map((v: Vpc) => {
@@ -107,11 +118,23 @@ export class VpcManager {
       const [vpcRes, subnets, igwRes, natRes, rtRes, naclRes, vpceRes] = await Promise.all([
         this.ec2.send(new DescribeVpcsCommand({ VpcIds: [vpcId] })),
         this.subnetMgr.listSubnets(vpcId),
-        this.ec2.send(new DescribeInternetGatewaysCommand({ Filters: [{ Name: 'attachment.vpc-id', Values: [vpcId] }] })),
-        this.ec2.send(new DescribeNatGatewaysCommand({ Filter: [{ Name: 'vpc-id', Values: [vpcId] }] })),
-        this.ec2.send(new DescribeRouteTablesCommand({ Filters: [{ Name: 'vpc-id', Values: [vpcId] }] })),
-        this.ec2.send(new DescribeNetworkAclsCommand({ Filters: [{ Name: 'vpc-id', Values: [vpcId] }] })),
-        this.ec2.send(new DescribeVpcEndpointsCommand({ Filters: [{ Name: 'vpc-id', Values: [vpcId] }] })),
+        this.ec2.send(
+          new DescribeInternetGatewaysCommand({
+            Filters: [{ Name: 'attachment.vpc-id', Values: [vpcId] }],
+          }),
+        ),
+        this.ec2.send(
+          new DescribeNatGatewaysCommand({ Filter: [{ Name: 'vpc-id', Values: [vpcId] }] }),
+        ),
+        this.ec2.send(
+          new DescribeRouteTablesCommand({ Filters: [{ Name: 'vpc-id', Values: [vpcId] }] }),
+        ),
+        this.ec2.send(
+          new DescribeNetworkAclsCommand({ Filters: [{ Name: 'vpc-id', Values: [vpcId] }] }),
+        ),
+        this.ec2.send(
+          new DescribeVpcEndpointsCommand({ Filters: [{ Name: 'vpc-id', Values: [vpcId] }] }),
+        ),
       ]);
 
       const vpc = vpcRes.Vpcs?.[0];
@@ -162,8 +185,12 @@ export class VpcManager {
       const vpcId = vpcRes.Vpc?.VpcId;
       if (!vpcId) throw new Error('CreateVpc did not return a VpcId.');
 
-      await this.ec2.send(new ModifyVpcAttributeCommand({ VpcId: vpcId, EnableDnsSupport: { Value: true } }));
-      await this.ec2.send(new ModifyVpcAttributeCommand({ VpcId: vpcId, EnableDnsHostnames: { Value: true } }));
+      await this.ec2.send(
+        new ModifyVpcAttributeCommand({ VpcId: vpcId, EnableDnsSupport: { Value: true } }),
+      );
+      await this.ec2.send(
+        new ModifyVpcAttributeCommand({ VpcId: vpcId, EnableDnsHostnames: { Value: true } }),
+      );
 
       const igwRes = await this.ec2.send(
         new CreateInternetGatewayCommand({
@@ -175,8 +202,11 @@ export class VpcManager {
           ],
         }),
       );
-      const igwId = igwRes.InternetGateway?.InternetGatewayId!;
-      await this.ec2.send(new AttachInternetGatewayCommand({ InternetGatewayId: igwId, VpcId: vpcId }));
+      const igwId = igwRes.InternetGateway?.InternetGatewayId;
+      if (!igwId) throw new Error('CreateInternetGateway returned empty InternetGatewayId.');
+      await this.ec2.send(
+        new AttachInternetGatewayCommand({ InternetGatewayId: igwId, VpcId: vpcId }),
+      );
 
       const { publicCidrs, privateAppCidrs, privateDbCidrs } = derivePresetSubnetCidrs(
         options.cidrBlock,
@@ -225,11 +255,15 @@ export class VpcManager {
         new CreateRouteTableCommand({
           VpcId: vpcId,
           TagSpecifications: [
-            { ResourceType: 'route-table', Tags: toAwsTags({ Name: `${options.name}-public-rt`, ...baseTags }) },
+            {
+              ResourceType: 'route-table',
+              Tags: toAwsTags({ Name: `${options.name}-public-rt`, ...baseTags }),
+            },
           ],
         }),
       );
-      const publicRouteTableId = pubRtRes.RouteTable?.RouteTableId!;
+      const publicRouteTableId = pubRtRes.RouteTable?.RouteTableId;
+      if (!publicRouteTableId) throw new Error('CreateRouteTable returned empty RouteTableId.');
       await this.ec2.send(
         new CreateRouteCommand({
           RouteTableId: publicRouteTableId,
@@ -238,7 +272,9 @@ export class VpcManager {
         }),
       );
       for (const pubSubId of publicSubnetIds) {
-        await this.ec2.send(new AssociateRouteTableCommand({ RouteTableId: publicRouteTableId, SubnetId: pubSubId }));
+        await this.ec2.send(
+          new AssociateRouteTableCommand({ RouteTableId: publicRouteTableId, SubnetId: pubSubId }),
+        );
       }
 
       // NAT Gateways (none | single | per-az)
@@ -255,7 +291,10 @@ export class VpcManager {
           new AllocateAddressCommand({
             Domain: 'vpc',
             TagSpecifications: [
-              { ResourceType: 'elastic-ip', Tags: toAwsTags({ Name: `${options.name}-nat-eip-${i + 1}`, ...baseTags }) },
+              {
+                ResourceType: 'elastic-ip',
+                Tags: toAwsTags({ Name: `${options.name}-nat-eip-${i + 1}`, ...baseTags }),
+              },
             ],
           }),
         );
@@ -264,11 +303,15 @@ export class VpcManager {
             SubnetId: publicSubnetIds[i]!,
             AllocationId: eip.AllocationId!,
             TagSpecifications: [
-              { ResourceType: 'natgateway', Tags: toAwsTags({ Name: `${options.name}-nat-${i + 1}`, ...baseTags }) },
+              {
+                ResourceType: 'natgateway',
+                Tags: toAwsTags({ Name: `${options.name}-nat-${i + 1}`, ...baseTags }),
+              },
             ],
           }),
         );
-        const natId = nat.NatGateway?.NatGatewayId!;
+        const natId = nat.NatGateway?.NatGatewayId;
+        if (!natId) throw new Error('CreateNatGateway returned empty NatGatewayId.');
         natGatewayIds.push(natId);
       }
 
@@ -278,7 +321,9 @@ export class VpcManager {
           initialDelayMs: 5000,
           timeoutMs: 300000,
           check: async () => {
-            const res = await this.ec2.send(new DescribeNatGatewaysCommand({ NatGatewayIds: natGatewayIds }));
+            const res = await this.ec2.send(
+              new DescribeNatGatewaysCommand({ NatGatewayIds: natGatewayIds }),
+            );
             const states = (res.NatGateways ?? []).map((n) => n.State);
             if (states.some((s) => s === 'failed')) {
               return { done: false, failed: true, reason: 'NAT Gateway failed to provision' };
@@ -297,11 +342,15 @@ export class VpcManager {
           new CreateRouteTableCommand({
             VpcId: vpcId,
             TagSpecifications: [
-              { ResourceType: 'route-table', Tags: toAwsTags({ Name: `${options.name}-private-rt`, ...baseTags }) },
+              {
+                ResourceType: 'route-table',
+                Tags: toAwsTags({ Name: `${options.name}-private-rt`, ...baseTags }),
+              },
             ],
           }),
         );
-        const privRtId = privRtRes.RouteTable?.RouteTableId!;
+        const privRtId = privRtRes.RouteTable?.RouteTableId;
+        if (!privRtId) throw new Error('CreateRouteTable returned empty RouteTableId.');
         privateRouteTableIds.push(privRtId);
 
         if (natGatewayIds[0]) {
@@ -314,7 +363,9 @@ export class VpcManager {
           );
         }
         for (const subId of [...privateAppSubnetIds, ...privateDbSubnetIds]) {
-          await this.ec2.send(new AssociateRouteTableCommand({ RouteTableId: privRtId, SubnetId: subId }));
+          await this.ec2.send(
+            new AssociateRouteTableCommand({ RouteTableId: privRtId, SubnetId: subId }),
+          );
         }
       } else {
         for (let i = 0; i < selectedAzs.length; i++) {
@@ -329,7 +380,8 @@ export class VpcManager {
               ],
             }),
           );
-          const privRtId = privRtRes.RouteTable?.RouteTableId!;
+          const privRtId = privRtRes.RouteTable?.RouteTableId;
+          if (!privRtId) throw new Error('CreateRouteTable returned empty RouteTableId.');
           privateRouteTableIds.push(privRtId);
           await this.ec2.send(
             new CreateRouteCommand({
@@ -338,8 +390,18 @@ export class VpcManager {
               NatGatewayId: natGatewayIds[i]!,
             }),
           );
-          await this.ec2.send(new AssociateRouteTableCommand({ RouteTableId: privRtId, SubnetId: privateAppSubnetIds[i]! }));
-          await this.ec2.send(new AssociateRouteTableCommand({ RouteTableId: privRtId, SubnetId: privateDbSubnetIds[i]! }));
+          await this.ec2.send(
+            new AssociateRouteTableCommand({
+              RouteTableId: privRtId,
+              SubnetId: privateAppSubnetIds[i]!,
+            }),
+          );
+          await this.ec2.send(
+            new AssociateRouteTableCommand({
+              RouteTableId: privRtId,
+              SubnetId: privateDbSubnetIds[i]!,
+            }),
+          );
         }
       }
 
@@ -386,8 +448,15 @@ export class VpcManager {
       }
       for (const igw of topology.internetGateways) {
         if (igw.InternetGatewayId) {
-          await this.ec2.send(new DetachInternetGatewayCommand({ InternetGatewayId: igw.InternetGatewayId, VpcId: vpcId }));
-          await this.ec2.send(new DeleteInternetGatewayCommand({ InternetGatewayId: igw.InternetGatewayId }));
+          await this.ec2.send(
+            new DetachInternetGatewayCommand({
+              InternetGatewayId: igw.InternetGatewayId,
+              VpcId: vpcId,
+            }),
+          );
+          await this.ec2.send(
+            new DeleteInternetGatewayCommand({ InternetGatewayId: igw.InternetGatewayId }),
+          );
         }
       }
       for (const rt of topology.routeTables) {

@@ -1,9 +1,9 @@
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showKeyValue, showSuccess, showTable } from '../../cli/display.js';
-import { CloudFrontManager } from './cloudfront-manager.js';
+import { promptSelect, promptText } from '../../cli/prompts.js';
 import { formatDate } from '../../utils/format.js';
+import { CloudFrontManager } from './cloudfront-manager.js';
 
 export async function runCloudFrontWizard(ctx: AppContext): Promise<void> {
   const cfMgr = new CloudFrontManager(ctx.clients.cloudFront());
@@ -62,7 +62,10 @@ export async function runCloudFrontWizard(ctx: AppContext): Promise<void> {
         message: 'Paths to invalidate (comma-separated):',
         defaultValue: '/*',
       });
-      const paths = pathsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+      const paths = pathsRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const res = await ctx.executor.execute({
         operation: 'CreateCloudFrontInvalidation',
         resourceType: 'cloudfront',

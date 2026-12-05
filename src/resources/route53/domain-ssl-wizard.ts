@@ -1,13 +1,13 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
-import { AcmManager } from '../acm/acm-manager.js';
-import { Route53Manager, isZoneAuthoritativeForDomain } from './route53-manager.js';
-import { AlbManager } from '../alb/alb-manager.js';
-import { domainNameSchema } from '../../utils/validation.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import { formatDate } from '../../utils/format.js';
+import { domainNameSchema } from '../../utils/validation.js';
+import { AcmManager } from '../acm/acm-manager.js';
+import { AlbManager } from '../alb/alb-manager.js';
+import { isZoneAuthoritativeForDomain, Route53Manager } from './route53-manager.js';
 
 export async function runDomainAndSslWizard(ctx: AppContext): Promise<void> {
   const region = ctx.session.requireActive().region;
@@ -42,7 +42,10 @@ export async function runDomainAndSslWizard(ctx: AppContext): Promise<void> {
           z.ResourceRecordSetCount,
         ]),
       );
-      if (zones.length > 0 && (await promptConfirm('Inspect DNS records in one of these zones?', false))) {
+      if (
+        zones.length > 0 &&
+        (await promptConfirm('Inspect DNS records in one of these zones?', false))
+      ) {
         const zoneId = await promptSelect({
           message: 'Select Hosted Zone:',
           options: zones.map((z) => ({
@@ -79,7 +82,9 @@ export async function runDomainAndSslWizard(ctx: AppContext): Promise<void> {
         resourceId: domain,
         fn: () => r53Mgr.createHostedZone(domain, 'Created by aws-infrastructure-manager'),
       });
-      showSuccess(`Created Hosted Zone ${zone.Id}. Update your registrar NS records to delegate DNS to Route 53.`);
+      showSuccess(
+        `Created Hosted Zone ${zone.Id}. Update your registrar NS records to delegate DNS to Route 53.`,
+      );
       continue;
     }
 
@@ -93,7 +98,10 @@ export async function runDomainAndSslWizard(ctx: AppContext): Promise<void> {
       if (certs.length > 0 && (await promptConfirm('Inspect a certificate in detail?', false))) {
         const certArn = await promptSelect({
           message: 'Select certificate:',
-          options: certs.map((c) => ({ value: c.CertificateArn ?? '', label: `${c.DomainName} (${c.Status})` })),
+          options: certs.map((c) => ({
+            value: c.CertificateArn ?? '',
+            label: `${c.DomainName} (${c.Status})`,
+          })),
         });
         const detail = await acmMgr.describeCertificate(certArn);
         showKeyValue(`ACM Certificate: ${detail.DomainName}`, [
@@ -152,7 +160,9 @@ async function requestCertificateFlow(
   );
 
   const zones = await r53Mgr.listHostedZones();
-  const matchingZone = zones.find((z) => z.Name && isZoneAuthoritativeForDomain(z.Name, domainName));
+  const matchingZone = zones.find(
+    (z) => z.Name && isZoneAuthoritativeForDomain(z.Name, domainName),
+  );
 
   if (matchingZone?.Id && matchingZone.Name) {
     const autoCreate = await promptConfirm(
@@ -219,7 +229,9 @@ async function mapDomainToAlbFlow(
   const alb = lbs.find((lb) => lb.LoadBalancerArn === albArn)!;
 
   const zones = await r53Mgr.listHostedZones();
-  const authoritativeZones = zones.filter((z) => z.Name && isZoneAuthoritativeForDomain(z.Name, domain));
+  const authoritativeZones = zones.filter(
+    (z) => z.Name && isZoneAuthoritativeForDomain(z.Name, domain),
+  );
 
   if (authoritativeZones.length === 0) {
     p.note(

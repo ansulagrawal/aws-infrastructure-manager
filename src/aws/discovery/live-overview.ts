@@ -1,19 +1,19 @@
-import { AwsClientFactory } from '../clients/client-factory.js';
-import { ActiveSessionState } from '../../core/aws-session.js';
-import { ConfigManager } from '../../config/config-manager.js';
-import { Ec2Manager } from '../../resources/ec2/ec2-manager.js';
-import { EcsManager } from '../../resources/ecs/ecs-manager.js';
-import { RdsManager } from '../../resources/rds/rds-manager.js';
-import { AlbManager } from '../../resources/alb/alb-manager.js';
-import { TargetGroupManager } from '../../resources/target-groups/target-group-manager.js';
-import { S3Manager } from '../../resources/s3/s3-manager.js';
+import type { ConfigManager } from '../../config/config-manager.js';
+import type { DeploymentManifest, OperationRecord } from '../../config/schemas/index.js';
+import type { ActiveSessionState } from '../../core/aws-session.js';
 import { VpcManager } from '../../networking/vpc-manager.js';
 import { StackManager } from '../../orchestration/stack-manager.js';
+import { AlbManager } from '../../resources/alb/alb-manager.js';
+import { CloudFrontManager } from '../../resources/cloudfront/cloudfront-manager.js';
+import { Ec2Manager } from '../../resources/ec2/ec2-manager.js';
+import { EcsManager } from '../../resources/ecs/ecs-manager.js';
 import { LambdaManager } from '../../resources/lambda/lambda-manager.js';
 import { SqsSnsManager } from '../../resources/messaging/sqs-sns-manager.js';
-import { CloudFrontManager } from '../../resources/cloudfront/cloudfront-manager.js';
-import { DeploymentManifest, OperationRecord } from '../../config/schemas/index.js';
+import { RdsManager } from '../../resources/rds/rds-manager.js';
+import { S3Manager } from '../../resources/s3/s3-manager.js';
+import { TargetGroupManager } from '../../resources/target-groups/target-group-manager.js';
 import { redactSensitiveData } from '../../utils/validation.js';
+import type { AwsClientFactory } from '../clients/client-factory.js';
 
 export interface LiveInfrastructureOverview {
   collectedAt: string;
@@ -154,7 +154,20 @@ export async function collectLiveInfrastructureOverview(options: {
   const sqsSnsMgr = new SqsSnsManager(clients.sqs(region), clients.sns(region));
   const cfMgr = new CloudFrontManager(clients.cloudFront());
 
-  const [ec2Raw, clustersRaw, rdsRaw, albsRaw, tgsRaw, s3Raw, vpcsRaw, stacksRaw, lambdasRaw, queuesRaw, topicsRaw, cfRaw] = await Promise.all([
+  const [
+    ec2Raw,
+    clustersRaw,
+    rdsRaw,
+    albsRaw,
+    tgsRaw,
+    s3Raw,
+    vpcsRaw,
+    stacksRaw,
+    lambdasRaw,
+    queuesRaw,
+    topicsRaw,
+    cfRaw,
+  ] = await Promise.all([
     ec2Mgr.listInstances().catch((e: Error) => {
       errors.push(`EC2: ${e.message}`);
       return [];

@@ -1,20 +1,20 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
-import { AlbManager, suggestNextAvailablePriority } from './alb-manager.js';
-import { TargetGroupManager } from '../target-groups/target-group-manager.js';
-import { AcmManager } from '../acm/acm-manager.js';
-import { VpcManager } from '../../networking/vpc-manager.js';
-import { SubnetManager } from '../../networking/subnet-manager.js';
-import {
-  SecurityGroupManager,
-  buildPresetSecurityGroupRules,
-} from '../../networking/security-group-manager.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import { assertNetworkCompatibility } from '../../networking/dependency-validator.js';
+import {
+  buildPresetSecurityGroupRules,
+  SecurityGroupManager,
+} from '../../networking/security-group-manager.js';
+import { SubnetManager } from '../../networking/subnet-manager.js';
+import { VpcManager } from '../../networking/vpc-manager.js';
+import { AcmManager } from '../acm/acm-manager.js';
 import { selectExistingVpc } from '../networking/networking-wizard.js';
 import { selectExistingSg } from '../security-groups/sg-wizard.js';
+import { TargetGroupManager } from '../target-groups/target-group-manager.js';
+import { AlbManager, suggestNextAvailablePriority } from './alb-manager.js';
 
 export async function runAlbWizard(ctx: AppContext): Promise<void> {
   const albMgr = new AlbManager(ctx.clients.elbv2());
@@ -72,7 +72,12 @@ export async function runAlbWizard(ctx: AppContext): Promise<void> {
             r.Priority,
             r.IsDefault ? 'Yes' : 'No',
             (r.Conditions ?? []).map((c) => `${c.Field}=${c.Values?.join(',')}`).join(' & ') || '*',
-            (r.Actions ?? []).map((a) => `${a.Type}${a.TargetGroupArn ? ` -> ${a.TargetGroupArn.split('/').slice(-2).join('/')}` : ''}`).join(', '),
+            (r.Actions ?? [])
+              .map(
+                (a) =>
+                  `${a.Type}${a.TargetGroupArn ? ` -> ${a.TargetGroupArn.split('/').slice(-2).join('/')}` : ''}`,
+              )
+              .join(', '),
           ]),
         );
       }
@@ -250,7 +255,11 @@ async function createAlbFlow(ctx: AppContext, albMgr: AlbManager): Promise<void>
   showSuccess(`ALB created: ${alb.DNSName} (${alb.LoadBalancerArn})`);
 }
 
-async function addListenerFlow(ctx: AppContext, albMgr: AlbManager, tgMgr: TargetGroupManager): Promise<void> {
+async function addListenerFlow(
+  ctx: AppContext,
+  albMgr: AlbManager,
+  tgMgr: TargetGroupManager,
+): Promise<void> {
   const albArn = await selectExistingAlb(albMgr);
   const protocol = await promptSelect<'HTTP' | 'HTTPS'>({
     message: 'Listener protocol:',
@@ -274,14 +283,18 @@ async function addListenerFlow(ctx: AppContext, albMgr: AlbManager, tgMgr: Targe
       const tgs = await tgMgr.listTargetGroups();
       tgArn = await promptSelect({
         message: 'Select Target Group:',
-        options: tgs.map((t) => ({ value: t.TargetGroupArn ?? '', label: t.TargetGroupName ?? '' })),
+        options: tgs.map((t) => ({
+          value: t.TargetGroupArn ?? '',
+          label: t.TargetGroupName ?? '',
+        })),
       });
     }
     const listener = await ctx.executor.execute({
       operation: 'CreateHttpListener',
       resourceType: 'listener',
       resourceId: albArn,
-      fn: () => albMgr.createHttpListener({ loadBalancerArn: albArn, action, targetGroupArn: tgArn }),
+      fn: () =>
+        albMgr.createHttpListener({ loadBalancerArn: albArn, action, targetGroupArn: tgArn }),
     });
     showSuccess(`HTTP listener created: ${listener.ListenerArn}`);
   } else {
@@ -307,7 +320,10 @@ async function addListenerFlow(ctx: AppContext, albMgr: AlbManager, tgMgr: Targe
       tgs.length > 0
         ? await promptSelect({
             message: 'Select default Target Group:',
-            options: tgs.map((t) => ({ value: t.TargetGroupArn ?? '', label: t.TargetGroupName ?? '' })),
+            options: tgs.map((t) => ({
+              value: t.TargetGroupArn ?? '',
+              label: t.TargetGroupName ?? '',
+            })),
           })
         : await promptText({ message: 'Enter Target Group ARN:' });
 
@@ -326,7 +342,11 @@ async function addListenerFlow(ctx: AppContext, albMgr: AlbManager, tgMgr: Targe
   }
 }
 
-async function addListenerRuleFlow(ctx: AppContext, albMgr: AlbManager, tgMgr: TargetGroupManager): Promise<void> {
+async function addListenerRuleFlow(
+  ctx: AppContext,
+  albMgr: AlbManager,
+  tgMgr: TargetGroupManager,
+): Promise<void> {
   const albArn = await selectExistingAlb(albMgr);
   const info = await albMgr.inspectLoadBalancer(albArn);
   if (info.listeners.length === 0) {
@@ -406,7 +426,13 @@ async function runTargetGroupsSubmenu(ctx: AppContext, tgMgr: TargetGroupManager
     showTable(
       'Target Groups',
       ['Name', 'Type', 'Protocol:Port', 'Health Path', 'VPC'],
-      tgs.map((t) => [t.TargetGroupName, t.TargetType, `${t.Protocol}:${t.Port}`, t.HealthCheckPath, t.VpcId]),
+      tgs.map((t) => [
+        t.TargetGroupName,
+        t.TargetType,
+        `${t.Protocol}:${t.Port}`,
+        t.HealthCheckPath,
+        t.VpcId,
+      ]),
     );
   } else if (op === 'create') {
     const vpcId = await selectExistingVpc(vpcMgr);
@@ -419,7 +445,10 @@ async function runTargetGroupsSubmenu(ctx: AppContext, tgMgr: TargetGroupManager
       ],
     });
     const port = Number(await promptText({ message: 'Target port:', defaultValue: '3000' }));
-    const healthCheckPath = await promptText({ message: 'Health check path:', defaultValue: '/health' });
+    const healthCheckPath = await promptText({
+      message: 'Health check path:',
+      defaultValue: '/health',
+    });
     const tg = await ctx.executor.execute({
       operation: 'CreateTargetGroup',
       resourceType: 'target-group',

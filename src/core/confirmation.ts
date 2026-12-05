@@ -1,7 +1,7 @@
-import chalk from 'chalk';
 import * as p from '@clack/prompts';
-import { AwsSession } from './aws-session.js';
+import chalk from 'chalk';
 import { CancelledError, SafetyViolationError } from '../utils/errors.js';
+import type { AwsSession } from './aws-session.js';
 
 export interface DestructiveConfirmationOptions {
   actionLabel: string;

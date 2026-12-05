@@ -1,19 +1,21 @@
 #!/usr/bin/env bun
 import chalk from 'chalk';
-import { AwsSession } from '../core/aws-session.js';
 import { AwsClientFactory } from '../aws/clients/client-factory.js';
-import { ConfigManager } from '../config/config-manager.js';
-import { BlueprintManager } from '../config/blueprint-manager.js';
-import { AppLogger } from '../core/logger.js';
 import { runAuthenticationWizard } from '../cli/auth-wizard.js';
-import { startDashboardServer } from './server.js';
+import { BlueprintManager } from '../config/blueprint-manager.js';
+import { ConfigManager } from '../config/config-manager.js';
+import { AwsSession } from '../core/aws-session.js';
+import { AppLogger } from '../core/logger.js';
 import { parseCliArgs } from '../index.js';
+import { startDashboardServer } from './server.js';
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const flags = parseCliArgs(args);
   if (flags.help) {
-    console.log('Usage: bun run dashboard [--profile <name>] [--region <region>] [--port <number>]');
+    console.log(
+      'Usage: bun run dashboard [--profile <name>] [--region <region>] [--port <number>]',
+    );
     return;
   }
   let port = 4310;
@@ -32,7 +34,10 @@ async function main(): Promise<void> {
   const profile = flags.profile ?? settings.defaultProfile;
   try {
     const resolution = profile
-      ? await session.credentialsManager.createProfileProvider(profile, flags.region ?? settings.defaultRegion)
+      ? await session.credentialsManager.createProfileProvider(
+          profile,
+          flags.region ?? settings.defaultRegion,
+        )
       : session.credentialsManager.createDefaultProvider(flags.region ?? settings.defaultRegion);
     await session.activate(resolution, {
       region: flags.region ?? resolution.inferredRegion ?? settings.defaultRegion,

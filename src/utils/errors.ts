@@ -89,10 +89,16 @@ export function classifyAwsError(error: unknown, context?: string): AwsInfraErro
   }
 
   if (error instanceof ZodError) {
-    const issues = error.issues.map((i) => `${i.path.join('.') || 'root'}: ${i.message}`).join('; ');
-    return new ValidationError(`Configuration validation failed: ${issues}`, {
-      issues: error.issues,
-    }, error);
+    const issues = error.issues
+      .map((i) => `${i.path.join('.') || 'root'}: ${i.message}`)
+      .join('; ');
+    return new ValidationError(
+      `Configuration validation failed: ${issues}`,
+      {
+        issues: error.issues,
+      },
+      error,
+    );
   }
 
   const errObj = (error && typeof error === 'object' ? error : {}) as AwsSdkErrorShape;
@@ -108,12 +114,16 @@ export function classifyAwsError(error: unknown, context?: string): AwsInfraErro
     errName === 'AuthFailure' ||
     status === 403
   ) {
-    return new AwsInfraError(`${prefix}AWS permission denied (${errName}): ${rawMessage}`, 'AWS_PERMISSION_ERROR', {
-      remediation:
-        'Verify the active IAM identity has the required least-privilege permissions for this service and region, or check SCP / permission boundaries.',
-      details: { errName, status, requestId: errObj.$metadata?.requestId },
-      cause: error,
-    });
+    return new AwsInfraError(
+      `${prefix}AWS permission denied (${errName}): ${rawMessage}`,
+      'AWS_PERMISSION_ERROR',
+      {
+        remediation:
+          'Verify the active IAM identity has the required least-privilege permissions for this service and region, or check SCP / permission boundaries.',
+        details: { errName, status, requestId: errObj.$metadata?.requestId },
+        cause: error,
+      },
+    );
   }
 
   if (
@@ -123,11 +133,16 @@ export function classifyAwsError(error: unknown, context?: string): AwsInfraErro
     errName === 'TooManyRequestsException' ||
     status === 429
   ) {
-    return new AwsInfraError(`${prefix}AWS API rate limit reached (${errName}): ${rawMessage}`, 'AWS_THROTTLING', {
-      remediation: 'Wait briefly and retry. The SDK retries automatically, or reduce concurrent operations.',
-      details: { errName, status },
-      cause: error,
-    });
+    return new AwsInfraError(
+      `${prefix}AWS API rate limit reached (${errName}): ${rawMessage}`,
+      'AWS_THROTTLING',
+      {
+        remediation:
+          'Wait briefly and retry. The SDK retries automatically, or reduce concurrent operations.',
+        details: { errName, status },
+        cause: error,
+      },
+    );
   }
 
   if (
@@ -145,11 +160,15 @@ export function classifyAwsError(error: unknown, context?: string): AwsInfraErro
     errName === 'NoSuchHostedZone' ||
     status === 404
   ) {
-    return new AwsInfraError(`${prefix}AWS resource not found (${errName}): ${rawMessage}`, 'AWS_NOT_FOUND', {
-      remediation: 'Confirm the resource identifier and active AWS region/account are correct.',
-      details: { errName, status },
-      cause: error,
-    });
+    return new AwsInfraError(
+      `${prefix}AWS resource not found (${errName}): ${rawMessage}`,
+      'AWS_NOT_FOUND',
+      {
+        remediation: 'Confirm the resource identifier and active AWS region/account are correct.',
+        details: { errName, status },
+        cause: error,
+      },
+    );
   }
 
   if (
@@ -165,11 +184,16 @@ export function classifyAwsError(error: unknown, context?: string): AwsInfraErro
     errName === 'DependencyViolation' ||
     status === 409
   ) {
-    return new AwsInfraError(`${prefix}AWS resource conflict (${errName}): ${rawMessage}`, 'AWS_CONFLICT', {
-      remediation: 'Inspect existing resources, reuse compatible ones, or resolve dependent references before modifying/deleting.',
-      details: { errName, status },
-      cause: error,
-    });
+    return new AwsInfraError(
+      `${prefix}AWS resource conflict (${errName}): ${rawMessage}`,
+      'AWS_CONFLICT',
+      {
+        remediation:
+          'Inspect existing resources, reuse compatible ones, or resolve dependent references before modifying/deleting.',
+        details: { errName, status },
+        cause: error,
+      },
+    );
   }
 
   if (
@@ -178,11 +202,16 @@ export function classifyAwsError(error: unknown, context?: string): AwsInfraErro
     errName === 'ECONNRESET' ||
     errName === 'ENOTFOUND'
   ) {
-    return new AwsInfraError(`${prefix}Network or timeout error (${errName}): ${rawMessage}`, 'AWS_TIMEOUT', {
-      remediation: 'Check your internet connection, VPN, DNS, or AWS endpoint availability and retry.',
-      details: { errName },
-      cause: error,
-    });
+    return new AwsInfraError(
+      `${prefix}Network or timeout error (${errName}): ${rawMessage}`,
+      'AWS_TIMEOUT',
+      {
+        remediation:
+          'Check your internet connection, VPN, DNS, or AWS endpoint availability and retry.',
+        details: { errName },
+        cause: error,
+      },
+    );
   }
 
   return new AwsInfraError(`${prefix}${errName}: ${rawMessage}`, 'AWS_API_ERROR', {

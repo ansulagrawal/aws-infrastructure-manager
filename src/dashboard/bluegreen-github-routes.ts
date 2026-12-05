@@ -1,43 +1,40 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
-import {
-  ApiContext,
-  ApiResponse,
-  jsonResponse,
-  parseJsonBody,
-  runLoggedApiOperation,
-} from './api-helpers.js';
+import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
 import {
   BLUEGREEN_PROVISION_STEPS,
-  BUILTIN_BLUEGREEN_PRESETS,
   BlueGreenEc2Orchestrator,
-  BlueGreenEc2TemplateConfig,
+  type BlueGreenEc2TemplateConfig,
+  BUILTIN_BLUEGREEN_PRESETS,
 } from '../deployments/bluegreen-ec2/bluegreen-ec2-orchestrator.js';
-import {
-  GitHubIntegrationClient,
-  parseGitHubRepoInput,
-} from '../integrations/github-client.js';
-import { AlbManager, suggestNextAvailablePriority } from '../resources/alb/alb-manager.js';
-import { TargetGroupManager } from '../resources/target-groups/target-group-manager.js';
-import { VpcManager } from '../networking/vpc-manager.js';
-import { SubnetManager } from '../networking/subnet-manager.js';
-import { SecurityGroupManager } from '../networking/security-group-manager.js';
-import { Ec2Manager } from '../resources/ec2/ec2-manager.js';
-import { EcrManager } from '../resources/ecr/ecr-manager.js';
-import { IamDiscovery } from '../permissions/iam-discovery.js';
-import { Route53Manager } from '../resources/route53/route53-manager.js';
-import { S3Manager } from '../resources/s3/s3-manager.js';
-import { CloudFrontManager } from '../resources/cloudfront/cloudfront-manager.js';
-import { AcmManager } from '../resources/acm/acm-manager.js';
 import {
   BUILTIN_REACT_FRONTEND_PRESETS,
   REACT_FRONTEND_PROVISION_STEPS,
   ReactFrontendOrchestrator,
-  ReactFrontendTemplateConfig,
+  type ReactFrontendTemplateConfig,
 } from '../deployments/react-frontend/react-s3-cloudfront-orchestrator.js';
-import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
+import { GitHubIntegrationClient, parseGitHubRepoInput } from '../integrations/github-client.js';
+import { SecurityGroupManager } from '../networking/security-group-manager.js';
+import { SubnetManager } from '../networking/subnet-manager.js';
+import { VpcManager } from '../networking/vpc-manager.js';
+import { IamDiscovery } from '../permissions/iam-discovery.js';
+import { AcmManager } from '../resources/acm/acm-manager.js';
+import { AlbManager, suggestNextAvailablePriority } from '../resources/alb/alb-manager.js';
+import { CloudFrontManager } from '../resources/cloudfront/cloudfront-manager.js';
+import { Ec2Manager } from '../resources/ec2/ec2-manager.js';
+import { EcrManager } from '../resources/ecr/ecr-manager.js';
+import { Route53Manager } from '../resources/route53/route53-manager.js';
+import { S3Manager } from '../resources/s3/s3-manager.js';
+import { TargetGroupManager } from '../resources/target-groups/target-group-manager.js';
 import { redactSensitiveData } from '../utils/validation.js';
+import {
+  type ApiContext,
+  type ApiResponse,
+  jsonResponse,
+  parseJsonBody,
+  runLoggedApiOperation,
+} from './api-helpers.js';
 
 function loadSavedTemplates(configRootDir: string, suffix: string): Array<Record<string, unknown>> {
   const dirs = [
@@ -210,10 +207,19 @@ export async function handleBlueGreenAndGitHubRoutes(
 
   // 2. Save custom Blue/Green YAML template
   if (method === 'POST' && path === '/api/bluegreen/templates') {
-    const body = parseJsonBody<{ templateName: string; template: Record<string, unknown> }>(bodyText);
+    const body = parseJsonBody<{ templateName: string; template: Record<string, unknown> }>(
+      bodyText,
+    );
     const safeName = body.templateName.replace(/[^a-zA-Z0-9-_]/g, '-');
-    const outPath = join(ctx.configManager.getPaths().blueprints, 'applications', `${safeName}.bluegreen.yaml`);
-    writeFileSync(outPath, YAML.stringify(redactSensitiveData(body.template)), { encoding: 'utf8', mode: 0o600 });
+    const outPath = join(
+      ctx.configManager.getPaths().blueprints,
+      'applications',
+      `${safeName}.bluegreen.yaml`,
+    );
+    writeFileSync(outPath, YAML.stringify(redactSensitiveData(body.template)), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
     return jsonResponse(201, { ok: true, path: outPath });
   }
 
@@ -243,7 +249,12 @@ export async function handleBlueGreenAndGitHubRoutes(
         },
         fn: () => orchestrator.provision({ ...body, accountId: active.accountId }, tracker),
       });
-      return jsonResponse(201, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), result });
+      return jsonResponse(201, {
+        ok: true,
+        jobId: tracker.jobId,
+        job: tracker.getSnapshot(),
+        result,
+      });
     } catch (error) {
       tracker.failJob(error);
       throw error;
@@ -304,7 +315,12 @@ export async function handleBlueGreenAndGitHubRoutes(
             tracker,
           ),
       });
-      return jsonResponse(200, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), result });
+      return jsonResponse(200, {
+        ok: true,
+        jobId: tracker.jobId,
+        job: tracker.getSnapshot(),
+        result,
+      });
     } catch (error) {
       tracker.failJob(error);
       throw error;
@@ -318,7 +334,9 @@ export async function handleBlueGreenAndGitHubRoutes(
 
   // 5. GitHub Branches (selectable source & target branches)
   if (method === 'POST' && path === '/api/github/branches') {
-    const body = parseJsonBody<{ repoUrlOrSlug: string; token?: string; preferGhCli?: boolean }>(bodyText);
+    const body = parseJsonBody<{ repoUrlOrSlug: string; token?: string; preferGhCli?: boolean }>(
+      bodyText,
+    );
     const parsed = parseGitHubRepoInput(body.repoUrlOrSlug);
     const branches = await ghClient.listBranches(
       parsed.owner,
@@ -350,7 +368,9 @@ export async function handleBlueGreenAndGitHubRoutes(
     const stepNames = [
       `Upsert GitHub Secrets (${Object.keys(body.secrets ?? {}).length})`,
       `Upsert GitHub Variables (${Object.keys(body.variables ?? {}).length})`,
-      ...(body.mergeBranch ? [`Merge Branch ${body.mergeBranch.head} -> ${body.mergeBranch.base}`] : []),
+      ...(body.mergeBranch
+        ? [`Merge Branch ${body.mergeBranch.head} -> ${body.mergeBranch.base}`]
+        : []),
     ];
     const tracker = ctx.logger.jobs.createTracker({
       jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
@@ -374,23 +394,19 @@ export async function handleBlueGreenAndGitHubRoutes(
           const secretsRes = await tracker.runStep(
             stepNames[0]!,
             () =>
-              ghClient.upsertRepositorySecrets(
-                parsed.owner,
-                parsed.repo,
-                body.secrets ?? {},
-                { token: body.token, preferGhCli: body.preferGhCli ?? true },
-              ),
+              ghClient.upsertRepositorySecrets(parsed.owner, parsed.repo, body.secrets ?? {}, {
+                token: body.token,
+                preferGhCli: body.preferGhCli ?? true,
+              }),
             (r) => `${r.updated.length} secret(s) via ${r.method}`,
           );
           const varsRes = await tracker.runStep(
             stepNames[1]!,
             () =>
-              ghClient.upsertRepositoryVariables(
-                parsed.owner,
-                parsed.repo,
-                body.variables ?? {},
-                { token: body.token, preferGhCli: body.preferGhCli ?? true },
-              ),
+              ghClient.upsertRepositoryVariables(parsed.owner, parsed.repo, body.variables ?? {}, {
+                token: body.token,
+                preferGhCli: body.preferGhCli ?? true,
+              }),
             (r) => `${r.updated.length} variable(s) via ${r.method}`,
           );
           let mergeRes = null;
@@ -415,7 +431,12 @@ export async function handleBlueGreenAndGitHubRoutes(
         },
       });
 
-      return jsonResponse(200, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), ...result });
+      return jsonResponse(200, {
+        ok: true,
+        jobId: tracker.jobId,
+        job: tracker.getSnapshot(),
+        ...result,
+      });
     } catch (error) {
       tracker.failJob(error);
       throw error;
@@ -506,10 +527,19 @@ export async function handleBlueGreenAndGitHubRoutes(
 
   // 9. Save React Frontend YAML template (never persists API keys or GitHub tokens)
   if (method === 'POST' && path === '/api/react-frontend/templates') {
-    const body = parseJsonBody<{ templateName: string; template: Record<string, unknown> }>(bodyText);
+    const body = parseJsonBody<{ templateName: string; template: Record<string, unknown> }>(
+      bodyText,
+    );
     const safeName = body.templateName.replace(/[^a-zA-Z0-9-_]/g, '-');
-    const outPath = join(ctx.configManager.getPaths().blueprints, 'applications', `${safeName}.frontend.yaml`);
-    writeFileSync(outPath, YAML.stringify(redactSensitiveData(body.template)), { encoding: 'utf8', mode: 0o600 });
+    const outPath = join(
+      ctx.configManager.getPaths().blueprints,
+      'applications',
+      `${safeName}.frontend.yaml`,
+    );
+    writeFileSync(outPath, YAML.stringify(redactSensitiveData(body.template)), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
     ctx.logger.info(`Saved reusable React frontend template: ${safeName}.frontend.yaml`);
     return jsonResponse(201, { ok: true, path: outPath });
   }
@@ -541,7 +571,12 @@ export async function handleBlueGreenAndGitHubRoutes(
         },
         fn: () => orchestrator.provision({ ...body, accountId: active.accountId }, tracker),
       });
-      return jsonResponse(201, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), result });
+      return jsonResponse(201, {
+        ok: true,
+        jobId: tracker.jobId,
+        job: tracker.getSnapshot(),
+        result,
+      });
     } catch (error) {
       tracker.failJob(error);
       throw error;
@@ -594,7 +629,12 @@ export async function handleBlueGreenAndGitHubRoutes(
             tracker,
           ),
       });
-      return jsonResponse(200, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), result });
+      return jsonResponse(200, {
+        ok: true,
+        jobId: tracker.jobId,
+        job: tracker.getSnapshot(),
+        result,
+      });
     } catch (error) {
       tracker.failJob(error);
       throw error;

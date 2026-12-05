@@ -1,4 +1,4 @@
-import { EC2Client, DescribeRegionsCommand } from '@aws-sdk/client-ec2';
+import { DescribeRegionsCommand, EC2Client } from '@aws-sdk/client-ec2';
 import type { AwsCredentialIdentityProvider } from '@smithy/types';
 import { awsRegionSchema } from '../utils/validation.js';
 

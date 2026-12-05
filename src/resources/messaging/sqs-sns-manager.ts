@@ -1,24 +1,24 @@
 import {
-  SQSClient,
-  ListQueuesCommand,
-  GetQueueAttributesCommand,
-  CreateQueueCommand,
-  SendMessageCommand,
-  PurgeQueueCommand,
-  DeleteQueueCommand,
-} from '@aws-sdk/client-sqs';
-import {
-  SNSClient,
-  ListTopicsCommand,
   CreateTopicCommand,
-  ListSubscriptionsByTopicCommand,
-  SubscribeCommand,
-  PublishCommand,
   DeleteTopicCommand,
-  Topic,
-  Subscription,
+  ListSubscriptionsByTopicCommand,
+  ListTopicsCommand,
+  PublishCommand,
+  type SNSClient,
+  SubscribeCommand,
+  type Subscription,
+  type Topic,
 } from '@aws-sdk/client-sns';
-import { ValidationError, classifyAwsError } from '../../utils/errors.js';
+import {
+  CreateQueueCommand,
+  DeleteQueueCommand,
+  GetQueueAttributesCommand,
+  ListQueuesCommand,
+  PurgeQueueCommand,
+  SendMessageCommand,
+  type SQSClient,
+} from '@aws-sdk/client-sqs';
+import { classifyAwsError, ValidationError } from '../../utils/errors.js';
 
 export interface QueueSummary {
   url: string;
@@ -78,7 +78,8 @@ export class SqsSnsManager {
     maxReceiveCount?: number;
     visibilityTimeoutSeconds?: number;
   }): Promise<{ queueUrl: string; dlqUrl?: string }> {
-    const queueName = options.fifo && !options.name.endsWith('.fifo') ? `${options.name}.fifo` : options.name;
+    const queueName =
+      options.fifo && !options.name.endsWith('.fifo') ? `${options.name}.fifo` : options.name;
     if (options.fifo && !queueName.endsWith('.fifo')) {
       throw new ValidationError('FIFO queue name must end with .fifo');
     }
@@ -94,7 +95,9 @@ export class SqsSnsManager {
         const dlqRes = await this.sqs.send(
           new CreateQueueCommand({
             QueueName: dlqName,
-            Attributes: options.fifo ? { FifoQueue: 'true', ContentBasedDeduplication: 'true' } : undefined,
+            Attributes: options.fifo
+              ? { FifoQueue: 'true', ContentBasedDeduplication: 'true' }
+              : undefined,
             tags: { ManagedBy: 'aws-infrastructure-manager' },
           }),
         );
@@ -138,7 +141,11 @@ export class SqsSnsManager {
     }
   }
 
-  public async sendMessage(queueUrl: string, body: string, messageGroupId?: string): Promise<string> {
+  public async sendMessage(
+    queueUrl: string,
+    body: string,
+    messageGroupId?: string,
+  ): Promise<string> {
     try {
       const res = await this.sqs.send(
         new SendMessageCommand({

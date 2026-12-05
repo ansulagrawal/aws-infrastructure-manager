@@ -1,10 +1,10 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
-import { VpcManager, VpcPresetName } from '../../networking/vpc-manager.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import { SubnetManager } from '../../networking/subnet-manager.js';
+import { VpcManager, type VpcPresetName } from '../../networking/vpc-manager.js';
 import { cidrBlockSchema } from '../../utils/validation.js';
 import { runSecurityGroupWizard } from '../security-groups/sg-wizard.js';
 
@@ -49,8 +49,14 @@ export async function runNetworkingWizard(ctx: AppContext): Promise<void> {
       showKeyValue(`VPC ${vpcId}`, [
         ['Name', topo.name ?? '-'],
         ['CIDR Block', topo.vpc.CidrBlock],
-        ['Internet Gateways', topo.internetGateways.map((i) => i.InternetGatewayId).join(', ') || 'None'],
-        ['NAT Gateways', topo.natGateways.map((n) => `${n.NatGatewayId} (${n.State})`).join(', ') || 'None'],
+        [
+          'Internet Gateways',
+          topo.internetGateways.map((i) => i.InternetGatewayId).join(', ') || 'None',
+        ],
+        [
+          'NAT Gateways',
+          topo.natGateways.map((n) => `${n.NatGatewayId} (${n.State})`).join(', ') || 'None',
+        ],
         ['Route Tables', topo.routeTables.length],
         ['Network ACLs', topo.networkAcls.length],
         ['VPC Endpoints', topo.vpcEndpoints.length],
@@ -213,13 +219,18 @@ async function createVpcPresetFlow(ctx: AppContext, vpcMgr: VpcManager): Promise
     );
     natGatewayMode = includeNat ? 'single' : 'none';
     if (!includeNat) {
-      showWarning('No NAT Gateway selected. Private subnets will only reach S3 via VPC Gateway Endpoint.');
+      showWarning(
+        'No NAT Gateway selected. Private subnets will only reach S3 via VPC Gateway Endpoint.',
+      );
     }
   } else if (natGatewayMode !== 'none') {
     showWarning('NAT Gateways incur hourly (~$0.045/hr each) and data-processing charges in AWS.');
   }
 
-  const s3Endpoint = await promptConfirm('Create S3 VPC Gateway Endpoint (free, keeps S3 traffic private)?', true);
+  const s3Endpoint = await promptConfirm(
+    'Create S3 VPC Gateway Endpoint (free, keeps S3 traffic private)?',
+    true,
+  );
 
   p.note(
     [

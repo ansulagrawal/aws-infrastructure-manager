@@ -1,6 +1,6 @@
-import sodium from 'libsodium-wrappers';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import sodium from 'libsodium-wrappers';
 import { AwsInfraError, ValidationError } from '../utils/errors.js';
 
 const execFileAsync = promisify(execFile);
@@ -57,7 +57,10 @@ export async function encryptSecretForGitHub(
   return sodium.to_base64(encBytes, sodium.base64_variants.ORIGINAL);
 }
 
-async function runGhWithStdin(args: string[], stdinValue: string): Promise<{ stdout: string; stderr: string }> {
+async function runGhWithStdin(
+  args: string[],
+  stdinValue: string,
+): Promise<{ stdout: string; stderr: string }> {
   return await new Promise((resolve, reject) => {
     const child = spawn('gh', args, { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
@@ -131,7 +134,9 @@ export class GitHubIntegrationClient {
     init?: RequestInit,
   ): Promise<{ status: number; data: T }> {
     if (!token.trim()) {
-      throw new ValidationError('GitHub Personal Access Token (in-memory) is required when gh CLI is not used.');
+      throw new ValidationError(
+        'GitHub Personal Access Token (in-memory) is required when gh CLI is not used.',
+      );
     }
 
     const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
@@ -222,13 +227,17 @@ export class GitHubIntegrationClient {
     for (const [name, value] of Object.entries(secrets)) {
       if (!value) continue;
       const encryptedValue = await encryptSecretForGitHub(pubKeyRes.data.key, value);
-      await this.request(`/repos/${owner}/${repo}/actions/secrets/${encodeURIComponent(name)}`, token, {
-        method: 'PUT',
-        body: JSON.stringify({
-          encrypted_value: encryptedValue,
-          key_id: pubKeyRes.data.key_id,
-        }),
-      });
+      await this.request(
+        `/repos/${owner}/${repo}/actions/secrets/${encodeURIComponent(name)}`,
+        token,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            encrypted_value: encryptedValue,
+            key_id: pubKeyRes.data.key_id,
+          }),
+        },
+      );
       updated.push(name);
     }
     return { updated, method: 'rest-api' };
@@ -291,7 +300,13 @@ export class GitHubIntegrationClient {
     base: string;
     head: string;
     commitMessage?: string;
-  }): Promise<{ merged: boolean; alreadyUpToDate: boolean; sha?: string; message: string; method: 'gh-cli' | 'rest-api' }> {
+  }): Promise<{
+    merged: boolean;
+    alreadyUpToDate: boolean;
+    sha?: string;
+    message: string;
+    method: 'gh-cli' | 'rest-api';
+  }> {
     const commitMsg =
       options.commitMessage ??
       `Merge ${options.head} into ${options.base} (configured via aws-infrastructure-manager)`;

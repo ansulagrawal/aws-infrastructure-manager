@@ -1,16 +1,16 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import {
-  ECRClient,
-  DescribeRepositoriesCommand,
   CreateRepositoryCommand,
   DeleteRepositoryCommand,
   DescribeImagesCommand,
-  PutLifecyclePolicyCommand,
+  DescribeRepositoriesCommand,
+  type ECRClient,
   GetAuthorizationTokenCommand,
-  Repository,
-  ImageDetail,
+  type ImageDetail,
+  PutLifecyclePolicyCommand,
+  type Repository,
 } from '@aws-sdk/client-ecr';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { classifyAwsError } from '../../utils/errors.js';
 import { toAwsTags } from '../../utils/format.js';
 

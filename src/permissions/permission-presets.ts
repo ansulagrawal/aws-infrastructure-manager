@@ -20,7 +20,12 @@ export const S3_PERMISSION_PRESETS: Record<Exclude<S3PermissionPreset, 'custom'>
   'read-write': {
     description: 'List bucket, read, upload, and overwrite objects (no object deletion)',
     bucketActions: ['s3:ListBucket', 's3:GetBucketLocation'],
-    objectActions: ['s3:GetObject', 's3:GetObjectVersion', 's3:PutObject', 's3:AbortMultipartUpload'],
+    objectActions: [
+      's3:GetObject',
+      's3:GetObjectVersion',
+      's3:PutObject',
+      's3:AbortMultipartUpload',
+    ],
   },
   'full-object-access': {
     description: 'List bucket and full object lifecycle including delete',
@@ -35,7 +40,8 @@ export const S3_PERMISSION_PRESETS: Record<Exclude<S3PermissionPreset, 'custom'>
     ],
   },
   'bucket-administration': {
-    description: 'Manage bucket configuration, policies, encryption, and objects (no Account-level wildcard)',
+    description:
+      'Manage bucket configuration, policies, encryption, and objects (no Account-level wildcard)',
     bucketActions: [
       's3:ListBucket',
       's3:ListBucketVersions',

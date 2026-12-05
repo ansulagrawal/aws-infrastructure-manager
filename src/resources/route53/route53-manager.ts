@@ -1,13 +1,13 @@
 import {
-  Route53Client,
-  ListHostedZonesCommand,
-  CreateHostedZoneCommand,
-  ListResourceRecordSetsCommand,
   ChangeResourceRecordSetsCommand,
-  HostedZone,
-  ResourceRecordSet,
+  CreateHostedZoneCommand,
+  type HostedZone,
+  ListHostedZonesCommand,
+  ListResourceRecordSetsCommand,
+  type ResourceRecordSet,
+  type Route53Client,
 } from '@aws-sdk/client-route-53';
-import { ValidationError, classifyAwsError } from '../../utils/errors.js';
+import { classifyAwsError, ValidationError } from '../../utils/errors.js';
 
 export function normalizeDnsName(name: string): string {
   return name.trim().toLowerCase().replace(/\.+$/, '') + '.';
@@ -49,7 +49,9 @@ export class Route53Manager {
 
   public async listRecords(hostedZoneId: string): Promise<ResourceRecordSet[]> {
     try {
-      const res = await this.route53.send(new ListResourceRecordSetsCommand({ HostedZoneId: hostedZoneId }));
+      const res = await this.route53.send(
+        new ListResourceRecordSetsCommand({ HostedZoneId: hostedZoneId }),
+      );
       return res.ResourceRecordSets ?? [];
     } catch (error) {
       throw classifyAwsError(error, `List DNS records in zone ${hostedZoneId}`);
@@ -64,7 +66,8 @@ export class Route53Manager {
     const records = await this.listRecords(hostedZoneId);
     const normalized = normalizeDnsName(recordName);
     return (
-      records.find((r) => normalizeDnsName(r.Name ?? '') === normalized && r.Type === recordType) ?? null
+      records.find((r) => normalizeDnsName(r.Name ?? '') === normalized && r.Type === recordType) ??
+      null
     );
   }
 

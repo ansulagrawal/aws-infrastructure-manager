@@ -1,34 +1,34 @@
+import { randomBytes } from 'node:crypto';
 import {
-  RDSClient,
-  DescribeDBInstancesCommand,
-  DescribeDBClustersCommand,
-  DescribeDBSubnetGroupsCommand,
-  DescribeDBEngineVersionsCommand,
-  DescribeOrderableDBInstanceOptionsCommand,
-  CreateDBSubnetGroupCommand,
-  CreateDBInstanceCommand,
   CreateDBClusterCommand,
-  ModifyDBInstanceCommand,
+  CreateDBInstanceCommand,
+  CreateDBSnapshotCommand,
+  CreateDBSubnetGroupCommand,
+  type DBCluster,
+  type DBInstance,
+  type DBSubnetGroup,
   DeleteDBInstanceCommand,
+  DescribeDBClustersCommand,
+  DescribeDBEngineVersionsCommand,
+  DescribeDBInstancesCommand,
+  DescribeDBSubnetGroupsCommand,
+  DescribeOrderableDBInstanceOptionsCommand,
+  ModifyDBInstanceCommand,
+  type RDSClient,
+  RebootDBInstanceCommand,
+  RestoreDBInstanceFromDBSnapshotCommand,
   StartDBInstanceCommand,
   StopDBInstanceCommand,
-  RebootDBInstanceCommand,
-  CreateDBSnapshotCommand,
-  RestoreDBInstanceFromDBSnapshotCommand,
-  DBInstance,
-  DBCluster,
-  DBSubnetGroup,
 } from '@aws-sdk/client-rds';
 import {
-  SecretsManagerClient,
   CreateSecretCommand,
-  GetSecretValueCommand,
   DescribeSecretCommand,
+  GetSecretValueCommand,
+  type SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
-import { randomBytes } from 'node:crypto';
-import { SafetyViolationError, ValidationError, classifyAwsError } from '../../utils/errors.js';
-import { toAwsTags } from '../../utils/format.js';
 import { pollWithBackoff } from '../../core/execution-engine.js';
+import { classifyAwsError, SafetyViolationError, ValidationError } from '../../utils/errors.js';
+import { toAwsTags } from '../../utils/format.js';
 
 export type SupportedRdsEngine =
   | 'postgres'
@@ -113,7 +113,9 @@ export function assessRdsModificationImpact(plan: RdsModifyPlan): RdsChangeImpac
   if (plan.instanceClass) {
     requiresReboot = true;
     potentialDowntime = true;
-    notes.push('Changing DB instance class triggers a compute restart (brief failover in Multi-AZ).');
+    notes.push(
+      'Changing DB instance class triggers a compute restart (brief failover in Multi-AZ).',
+    );
   }
   if (plan.engineVersion) {
     requiresReboot = true;
@@ -128,7 +130,9 @@ export function assessRdsModificationImpact(plan: RdsModifyPlan): RdsChangeImpac
     notes.push('Storage increase applies online, though storage cannot be shrunk in-place.');
   }
   if (plan.applyImmediately) {
-    notes.push('ApplyImmediately=true: changes will execute right away rather than waiting for maintenance window.');
+    notes.push(
+      'ApplyImmediately=true: changes will execute right away rather than waiting for maintenance window.',
+    );
   } else {
     notes.push('ApplyImmediately=false: disruptive changes wait for the next maintenance window.');
   }
@@ -162,7 +166,9 @@ export class RdsManager {
 
   public async getInstance(identifier: string): Promise<DBInstance | null> {
     try {
-      const res = await this.rds.send(new DescribeDBInstancesCommand({ DBInstanceIdentifier: identifier }));
+      const res = await this.rds.send(
+        new DescribeDBInstancesCommand({ DBInstanceIdentifier: identifier }),
+      );
       return res.DBInstances?.[0] ?? null;
     } catch (error) {
       const classified = classifyAwsError(error, `Inspect RDS ${identifier}`);
@@ -189,7 +195,10 @@ export class RdsManager {
     }
   }
 
-  public async discoverInstanceClasses(engine: SupportedRdsEngine, engineVersion?: string): Promise<string[]> {
+  public async discoverInstanceClasses(
+    engine: SupportedRdsEngine,
+    engineVersion?: string,
+  ): Promise<string[]> {
     try {
       const res = await this.rds.send(
         new DescribeOrderableDBInstanceOptionsCommand({
@@ -224,7 +233,9 @@ export class RdsManager {
     tags?: Record<string, string>;
   }): Promise<string> {
     if (options.subnetIds.length < 2) {
-      throw new ValidationError('RDS DB Subnet Group requires at least 2 subnets in different Availability Zones.');
+      throw new ValidationError(
+        'RDS DB Subnet Group requires at least 2 subnets in different Availability Zones.',
+      );
     }
     try {
       const res = await this.rds.send(
@@ -276,10 +287,14 @@ export class RdsManager {
     }
   }
 
-  public async describeSecretMetadata(secretArnOrId: string): Promise<{ arn: string; name: string } | null> {
+  public async describeSecretMetadata(
+    secretArnOrId: string,
+  ): Promise<{ arn: string; name: string } | null> {
     if (!this.secretsManager) return null;
     try {
-      const res = await this.secretsManager.send(new DescribeSecretCommand({ SecretId: secretArnOrId }));
+      const res = await this.secretsManager.send(
+        new DescribeSecretCommand({ SecretId: secretArnOrId }),
+      );
       return { arn: res.ARN ?? secretArnOrId, name: res.Name ?? secretArnOrId };
     } catch {
       return null;
@@ -386,7 +401,8 @@ export class RdsManager {
             );
             const cluster = c.DBClusters?.[0];
             const status = cluster?.Status;
-            if (status === 'failed') return { done: false, failed: true, reason: 'Aurora cluster creation failed' };
+            if (status === 'failed')
+              return { done: false, failed: true, reason: 'Aurora cluster creation failed' };
             return {
               done: status === 'available',
               statusText: `Cluster status: ${status}`,
@@ -585,7 +601,9 @@ export class RdsManager {
         new DeleteDBInstanceCommand({
           DBInstanceIdentifier: options.identifier,
           SkipFinalSnapshot: options.skipFinalSnapshot,
-          FinalDBSnapshotIdentifier: options.skipFinalSnapshot ? undefined : options.finalSnapshotIdentifier,
+          FinalDBSnapshotIdentifier: options.skipFinalSnapshot
+            ? undefined
+            : options.finalSnapshotIdentifier,
         }),
       );
     } catch (error) {

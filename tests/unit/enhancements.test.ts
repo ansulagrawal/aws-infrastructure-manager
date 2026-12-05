@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { CostEstimator } from '../../src/aws/providers/cost-estimator.js';
 import { applicationBlueprintSchema } from '../../src/config/schemas/index.js';
 import { RdsEcsConnector } from '../../src/deployments/rds-ecs-connector.js';
-import { RdsManager } from '../../src/resources/rds/rds-manager.js';
-import { EcsManager } from '../../src/resources/ecs/ecs-manager.js';
-import { SecurityGroupManager } from '../../src/networking/security-group-manager.js';
-import { IamManager } from '../../src/resources/iam/iam-manager.js';
 import { parseCliArgs } from '../../src/index.js';
+import { SecurityGroupManager } from '../../src/networking/security-group-manager.js';
+import { EcsManager } from '../../src/resources/ecs/ecs-manager.js';
+import { IamManager } from '../../src/resources/iam/iam-manager.js';
+import { RdsManager } from '../../src/resources/rds/rds-manager.js';
 
 describe('Enhancements: CostEstimator, RDS+ECS Connector & CLI Flags', () => {
   it('parses CLI flags cleanly', () => {
@@ -85,84 +85,92 @@ describe('Enhancements: CostEstimator, RDS+ECS Connector & CLI Flags', () => {
             Endpoint: { Address: 'prod-db.xyz.ap-south-1.rds.amazonaws.com', Port: 5432 },
             DBSubnetGroup: { VpcId: 'vpc-111' },
             VpcSecurityGroups: [{ VpcSecurityGroupId: 'sg-rds' }],
-            MasterUserSecret: { SecretArn: 'arn:aws:secretsmanager:ap-south-1:123456789012:secret:prod/db-123' },
+            MasterUserSecret: {
+              SecretArn: 'arn:aws:secretsmanager:ap-south-1:123456789012:secret:prod/db-123',
+            },
           },
         ],
       })),
     };
 
     const mockEcs = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        const name = cmd.constructor.name;
-        if (name === 'ListServicesCommand') return { serviceArns: ['arn:svc/api'] };
-        if (name === 'DescribeServicesCommand') {
-          return {
-            services: [
-              {
-                serviceName: 'api',
-                status: 'ACTIVE',
-                desiredCount: 2,
-                runningCount: 2,
-                taskDefinition: 'arn:td/api:1',
-                deployments: [{ status: 'PRIMARY', rolloutState: 'COMPLETED' }],
-                networkConfiguration: { awsvpcConfiguration: { securityGroups: ['sg-ecs'] } },
-              },
-            ],
-          };
-        }
-        if (name === 'DescribeTaskDefinitionCommand') {
-          return {
-            taskDefinition: {
-              family: 'api',
-              cpu: '512',
-              memory: '1024',
-              executionRoleArn: 'arn:aws:iam::123456789012:role/ecsExecRole',
-              containerDefinitions: [
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          const name = cmd.constructor.name;
+          if (name === 'ListServicesCommand') return { serviceArns: ['arn:svc/api'] };
+          if (name === 'DescribeServicesCommand') {
+            return {
+              services: [
                 {
-                  name: 'api',
-                  image: '123456789012.dkr.ecr.ap-south-1.amazonaws.com/api:v1',
-                  portMappings: [{ containerPort: 3000, protocol: 'tcp' }],
-                  environment: [{ name: 'NODE_ENV', value: 'production' }],
+                  serviceName: 'api',
+                  status: 'ACTIVE',
+                  desiredCount: 2,
+                  runningCount: 2,
+                  taskDefinition: 'arn:td/api:1',
+                  deployments: [{ status: 'PRIMARY', rolloutState: 'COMPLETED' }],
+                  networkConfiguration: { awsvpcConfiguration: { securityGroups: ['sg-ecs'] } },
                 },
               ],
-            },
-          };
-        }
-        if (name === 'RegisterTaskDefinitionCommand') {
-          registeredTaskDef = cmd.input;
-          return { taskDefinition: { taskDefinitionArn: 'arn:td/api:2' } };
-        }
-        return { service: { serviceName: 'api' } };
-      }),
+            };
+          }
+          if (name === 'DescribeTaskDefinitionCommand') {
+            return {
+              taskDefinition: {
+                family: 'api',
+                cpu: '512',
+                memory: '1024',
+                executionRoleArn: 'arn:aws:iam::123456789012:role/ecsExecRole',
+                containerDefinitions: [
+                  {
+                    name: 'api',
+                    image: '123456789012.dkr.ecr.ap-south-1.amazonaws.com/api:v1',
+                    portMappings: [{ containerPort: 3000, protocol: 'tcp' }],
+                    environment: [{ name: 'NODE_ENV', value: 'production' }],
+                  },
+                ],
+              },
+            };
+          }
+          if (name === 'RegisterTaskDefinitionCommand') {
+            registeredTaskDef = cmd.input;
+            return { taskDefinition: { taskDefinitionArn: 'arn:td/api:2' } };
+          }
+          return { service: { serviceName: 'api' } };
+        },
+      ),
     };
 
     const mockEc2 = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        if (cmd.constructor.name === 'DescribeSecurityGroupsCommand') {
-          const gid = (cmd.input['GroupIds'] as string[])?.[0];
-          return {
-            SecurityGroups: [{ GroupId: gid, VpcId: 'vpc-111', IpPermissions: [] }],
-          };
-        }
-        if (cmd.constructor.name === 'AuthorizeSecurityGroupIngressCommand') {
-          sgIngressCalls.push(cmd.input);
-        }
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          if (cmd.constructor.name === 'DescribeSecurityGroupsCommand') {
+            const gid = (cmd.input['GroupIds'] as string[])?.[0];
+            return {
+              SecurityGroups: [{ GroupId: gid, VpcId: 'vpc-111', IpPermissions: [] }],
+            };
+          }
+          if (cmd.constructor.name === 'AuthorizeSecurityGroupIngressCommand') {
+            sgIngressCalls.push(cmd.input);
+          }
+          return {};
+        },
+      ),
     };
 
     const mockIam = {
-      send: vi.fn(async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
-        if (cmd.constructor.name === 'GetRolePolicyCommand') {
-          const err = new Error('not found');
-          err.name = 'NoSuchEntity';
-          throw err;
-        }
-        if (cmd.constructor.name === 'PutRolePolicyCommand') {
-          iamPutCalls.push(cmd.input);
-        }
-        return {};
-      }),
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          if (cmd.constructor.name === 'GetRolePolicyCommand') {
+            const err = new Error('not found');
+            err.name = 'NoSuchEntity';
+            throw err;
+          }
+          if (cmd.constructor.name === 'PutRolePolicyCommand') {
+            iamPutCalls.push(cmd.input);
+          }
+          return {};
+        },
+      ),
     };
 
     const connector = new RdsEcsConnector(

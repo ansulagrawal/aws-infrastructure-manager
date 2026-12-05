@@ -1,18 +1,18 @@
 import * as p from '@clack/prompts';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import YAML from 'yaml';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showSuccess, showTable } from '../../cli/display.js';
-import { runContainerApplicationWizard } from '../container-application/container-app-wizard.js';
-import { runEc2ApplicationWizard } from '../ec2-application/ec2-app-wizard.js';
-import { runDatabaseStackWizard } from '../database-stack/database-stack-wizard.js';
-import { runS3Wizard } from '../../resources/s3/s3-wizard.js';
-import { buildBlueprintDependencyGraph, createDeploymentManifest } from '../stack-planner.js';
-import { StackManager } from '../../orchestration/stack-manager.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import { SubnetManager } from '../../networking/subnet-manager.js';
 import { ChangeSetManager } from '../../orchestration/change-set-manager.js';
 import { DeploymentMonitor } from '../../orchestration/deployment-monitor.js';
-import { SubnetManager } from '../../networking/subnet-manager.js';
+import { StackManager } from '../../orchestration/stack-manager.js';
 import { generateApplicationStackTemplate } from '../../orchestration/templates/application-stack-template.js';
-import YAML from 'yaml';
+import { runS3Wizard } from '../../resources/s3/s3-wizard.js';
+import { runContainerApplicationWizard } from '../container-application/container-app-wizard.js';
+import { runDatabaseStackWizard } from '../database-stack/database-stack-wizard.js';
+import { runEc2ApplicationWizard } from '../ec2-application/ec2-app-wizard.js';
+import { buildBlueprintDependencyGraph, createDeploymentManifest } from '../stack-planner.js';
 
 export async function runInfrastructureDeploymentMenu(ctx: AppContext): Promise<void> {
   while (true) {
@@ -152,11 +152,19 @@ export async function runBlueprintWizard(ctx: AppContext): Promise<void> {
     const azs = await new SubnetManager(ctx.clients.ec2()).listAvailabilityZones();
     const cfn = generateApplicationStackTemplate({
       blueprint: bp,
-      existing: { vpcId: bp.network.vpcId, publicSubnetIds: bp.network.publicSubnetIds, privateAppSubnetIds: bp.network.privateAppSubnetIds, privateDbSubnetIds: bp.network.privateDbSubnetIds },
+      existing: {
+        vpcId: bp.network.vpcId,
+        publicSubnetIds: bp.network.publicSubnetIds,
+        privateAppSubnetIds: bp.network.privateAppSubnetIds,
+        privateDbSubnetIds: bp.network.privateDbSubnetIds,
+      },
       availabilityZones: azs,
     });
 
-    const stackName = `aws-infra-${bp.application.name}-${bp.application.environment}`.replace(/[^a-zA-Z0-9-]/g, '-');
+    const stackName = `aws-infra-${bp.application.name}-${bp.application.environment}`.replace(
+      /[^a-zA-Z0-9-]/g,
+      '-',
+    );
     const stackMgr = new StackManager(ctx.clients.cloudFormation());
     const csMgr = new ChangeSetManager(ctx.clients.cloudFormation());
     const monitor = new DeploymentMonitor(stackMgr);
@@ -178,7 +186,9 @@ export async function runBlueprintWizard(ctx: AppContext): Promise<void> {
       preview.changes.map((c) => [c.action, c.logicalResourceId, c.resourceType, c.replacement]),
     );
 
-    if (!(await promptConfirm(`Deploy blueprint "${name}" to account ${active.accountId}?`, false))) {
+    if (
+      !(await promptConfirm(`Deploy blueprint "${name}" to account ${active.accountId}?`, false))
+    ) {
       await csMgr.deleteChangeSet(stackName, csName).catch(() => {});
       return;
     }

@@ -1,26 +1,26 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptPassword, promptSelect, promptText } from '../../cli/prompts.js';
-import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
-import {
-  CreateRdsConfig,
-  RdsManager,
-  SupportedRdsEngine,
-  assessRdsModificationImpact,
-  getDefaultPortForEngine,
-} from './rds-manager.js';
 import { PricingProvider } from '../../aws/providers/pricing-provider.js';
-import { VpcManager } from '../../networking/vpc-manager.js';
-import { SubnetManager } from '../../networking/subnet-manager.js';
-import {
-  SecurityGroupManager,
-  buildPresetSecurityGroupRules,
-} from '../../networking/security-group-manager.js';
+import type { AppContext } from '../../cli/app.js';
+import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
+import { promptConfirm, promptPassword, promptSelect, promptText } from '../../cli/prompts.js';
 import { assertNetworkCompatibility } from '../../networking/dependency-validator.js';
+import {
+  buildPresetSecurityGroupRules,
+  SecurityGroupManager,
+} from '../../networking/security-group-manager.js';
+import { SubnetManager } from '../../networking/subnet-manager.js';
+import { VpcManager } from '../../networking/vpc-manager.js';
+import { formatUsd } from '../../utils/format.js';
 import { selectExistingVpc } from '../networking/networking-wizard.js';
 import { selectExistingSg } from '../security-groups/sg-wizard.js';
-import { formatUsd } from '../../utils/format.js';
+import {
+  assessRdsModificationImpact,
+  type CreateRdsConfig,
+  getDefaultPortForEngine,
+  RdsManager,
+  type SupportedRdsEngine,
+} from './rds-manager.js';
 
 export async function runRdsWizard(ctx: AppContext): Promise<void> {
   const rdsMgr = new RdsManager(ctx.clients.rds(), ctx.clients.secretsManager());
@@ -33,7 +33,10 @@ export async function runRdsWizard(ctx: AppContext): Promise<void> {
         { value: 'create', label: 'Create RDS Database Wizard' },
         { value: 'inspect', label: 'Inspect RDS Database' },
         { value: 'update', label: 'Update RDS Database Configuration' },
-        { value: 'lifecycle', label: 'Lifecycle (Start / Stop / Reboot / Snapshot / Restore / Delete)' },
+        {
+          value: 'lifecycle',
+          label: 'Lifecycle (Start / Stop / Reboot / Snapshot / Restore / Delete)',
+        },
         { value: 'back', label: 'Back' },
       ],
     });
@@ -42,7 +45,10 @@ export async function runRdsWizard(ctx: AppContext): Promise<void> {
 
     if (action === 'list') {
       const spinner = ora('Discovering RDS databases...').start();
-      const [instances, clusters] = await Promise.all([rdsMgr.listInstances(), rdsMgr.listClusters()]);
+      const [instances, clusters] = await Promise.all([
+        rdsMgr.listInstances(),
+        rdsMgr.listClusters(),
+      ]);
       spinner.stop();
       showTable(
         'RDS Instances',
@@ -62,7 +68,13 @@ export async function runRdsWizard(ctx: AppContext): Promise<void> {
         showTable(
           'Aurora Clusters',
           ['Cluster ID', 'Engine', 'Version', 'Status', 'Endpoint'],
-          clusters.map((c) => [c.DBClusterIdentifier, c.Engine, c.EngineVersion, c.Status, c.Endpoint ?? '-']),
+          clusters.map((c) => [
+            c.DBClusterIdentifier,
+            c.Engine,
+            c.EngineVersion,
+            c.Status,
+            c.Endpoint ?? '-',
+          ]),
         );
       }
       continue;
@@ -87,9 +99,15 @@ export async function runRdsWizard(ctx: AppContext): Promise<void> {
         ['Endpoint', db.Endpoint ? `${db.Endpoint.Address}:${db.Endpoint.Port}` : 'Pending'],
         ['Multi-AZ', db.MultiAZ],
         ['Publicly Accessible', db.PubliclyAccessible],
-        ['Storage', `${db.AllocatedStorage} GiB ${db.StorageType} (encrypted=${db.StorageEncrypted})`],
+        [
+          'Storage',
+          `${db.AllocatedStorage} GiB ${db.StorageType} (encrypted=${db.StorageEncrypted})`,
+        ],
         ['Subnet Group', db.DBSubnetGroup?.DBSubnetGroupName],
-        ['Security Groups', (db.VpcSecurityGroups ?? []).map((g) => g.VpcSecurityGroupId).join(', ')],
+        [
+          'Security Groups',
+          (db.VpcSecurityGroups ?? []).map((g) => g.VpcSecurityGroupId).join(', '),
+        ],
         ['Backup Retention', `${db.BackupRetentionPeriod} days`],
         ['Deletion Protection', db.DeletionProtection],
         ['Secrets Manager ARN', db.MasterUserSecret?.SecretArn ?? 'N/A'],
@@ -131,7 +149,10 @@ async function createRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
   const sgMgr = new SecurityGroupManager(ctx.clients.ec2());
   const pricing = new PricingProvider(ctx.clients.pricing());
 
-  const identifier = await promptText({ message: 'Database identifier:', defaultValue: 'app-postgres-db' });
+  const identifier = await promptText({
+    message: 'Database identifier:',
+    defaultValue: 'app-postgres-db',
+  });
   const environment = await promptSelect({
     message: 'Environment:',
     options: [
@@ -162,7 +183,10 @@ async function createRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
           message: 'Engine version:',
           options: versions.map((v) => ({ value: v, label: v })),
         })
-      : await promptText({ message: 'Engine version (leave blank for AWS default):', defaultValue: '' });
+      : await promptText({
+          message: 'Engine version (leave blank for AWS default):',
+          defaultValue: '',
+        });
 
   const classSpinner = ora('Discovering orderable DB instance classes...').start();
   const classes = await rdsMgr.discoverInstanceClasses(engine, engineVersion || undefined);
@@ -185,14 +209,27 @@ async function createRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
       { value: 'io1', label: 'io1 (Provisioned IOPS)' },
     ],
   });
-  const allocatedStorageGb = Number(await promptText({ message: 'Allocated storage (GiB):', defaultValue: '20' }));
-  const maxAutoscaling = Number(
-    await promptText({ message: 'Max autoscaling storage (GiB, 0 to disable):', defaultValue: '100' }),
+  const allocatedStorageGb = Number(
+    await promptText({ message: 'Allocated storage (GiB):', defaultValue: '20' }),
   );
-  const databaseName = await promptText({ message: 'Initial database name:', defaultValue: 'appdb' });
-  const masterUsername = await promptText({ message: 'Master username:', defaultValue: 'appadmin' });
+  const maxAutoscaling = Number(
+    await promptText({
+      message: 'Max autoscaling storage (GiB, 0 to disable):',
+      defaultValue: '100',
+    }),
+  );
+  const databaseName = await promptText({
+    message: 'Initial database name:',
+    defaultValue: 'appdb',
+  });
+  const masterUsername = await promptText({
+    message: 'Master username:',
+    defaultValue: 'appadmin',
+  });
 
-  const credentialMode = await promptSelect<'rds-managed-secret' | 'secrets-manager-custom' | 'manual-password'>({
+  const credentialMode = await promptSelect<
+    'rds-managed-secret' | 'secrets-manager-custom' | 'manual-password'
+  >({
     message: 'Database master password management (never stored in YAML or logged):',
     options: [
       {
@@ -246,7 +283,10 @@ async function createRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
   const sgChoice = await promptSelect({
     message: 'Database Security Group:',
     options: [
-      { value: 'create', label: `Create new RDS Security Group (port ${getDefaultPortForEngine(engine)} from App SG)` },
+      {
+        value: 'create',
+        label: `Create new RDS Security Group (port ${getDefaultPortForEngine(engine)} from App SG)`,
+      },
       { value: 'existing', label: 'Select existing Security Group' },
     ],
   });
@@ -255,7 +295,10 @@ async function createRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
   if (sgChoice === 'existing') {
     securityGroupIds = [await selectExistingSg(sgMgr, vpcId)];
   } else {
-    const linkAppSg = await promptConfirm('Restrict database inbound traffic to an existing application Security Group?', true);
+    const linkAppSg = await promptConfirm(
+      'Restrict database inbound traffic to an existing application Security Group?',
+      true,
+    );
     const appSgId = linkAppSg ? await selectExistingSg(sgMgr, vpcId) : undefined;
     const preset = buildPresetSecurityGroupRules({
       preset: 'rds',
@@ -278,7 +321,10 @@ async function createRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
     securityGroupIds = [sgId];
   }
 
-  const storageEncrypted = await promptConfirm('Enable storage encryption at rest?', defaults.rds.storageEncrypted);
+  const storageEncrypted = await promptConfirm(
+    'Enable storage encryption at rest?',
+    defaults.rds.storageEncrypted,
+  );
   const backupRetentionPeriod = Number(
     await promptText({
       message: 'Automated backup retention (days, 1-35):',
@@ -324,7 +370,10 @@ async function createRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
   showKeyValue('RDS Database Creation Summary', [
     ['Account / Region', `${active.accountId} / ${active.region}`],
     ['Identifier / Env', `${identifier} (${environment})`],
-    ['Engine / Port', `${engine} ${engineVersion || 'default'} (port ${getDefaultPortForEngine(engine)})`],
+    [
+      'Engine / Port',
+      `${engine} ${engineVersion || 'default'} (port ${getDefaultPortForEngine(engine)})`,
+    ],
     ['Instance Class', `${instanceClass} (Multi-AZ: ${multiAz})`],
     ['Storage', `${allocatedStorageGb} GiB ${storageType} (encrypted=${storageEncrypted})`],
     ['Subnets', chosenSubnetIds.join(', ')],
@@ -335,7 +384,10 @@ async function createRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
     ['Estimated Compute Cost', `${formatUsd(cost.monthlyUsd)}/mo (${cost.note})`],
   ]);
 
-  const confirm = await promptConfirm(`Provision RDS database "${identifier}"? (Takes several minutes)`, false);
+  const confirm = await promptConfirm(
+    `Provision RDS database "${identifier}"? (Takes several minutes)`,
+    false,
+  );
   if (!confirm) return;
 
   const created = await ctx.executor.execute({
@@ -385,7 +437,8 @@ async function updateRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
     identifier,
     instanceClass: newClass !== current.DBInstanceClass ? newClass : undefined,
     allocatedStorageGb: newStorage > (current.AllocatedStorage ?? 0) ? newStorage : undefined,
-    backupRetentionPeriod: newRetention !== current.BackupRetentionPeriod ? newRetention : undefined,
+    backupRetentionPeriod:
+      newRetention !== current.BackupRetentionPeriod ? newRetention : undefined,
     applyImmediately,
   };
 
@@ -414,7 +467,9 @@ async function updateRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void>
 
 async function lifecycleRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<void> {
   const identifier = await selectExistingDb(rdsMgr);
-  const action = await promptSelect<'start' | 'stop' | 'reboot' | 'snapshot' | 'restore' | 'delete'>({
+  const action = await promptSelect<
+    'start' | 'stop' | 'reboot' | 'snapshot' | 'restore' | 'delete'
+  >({
     message: `RDS Lifecycle (${identifier}):`,
     options: [
       { value: 'start', label: 'Start DB Instance' },
@@ -465,7 +520,8 @@ async function lifecycleRdsFlow(ctx: AppContext, rdsMgr: RdsManager): Promise<vo
       operation: 'RestoreRdsFromSnapshot',
       resourceType: 'rds',
       resourceId: targetId,
-      fn: () => rdsMgr.restoreFromSnapshot({ targetIdentifier: targetId, snapshotIdentifier: snapId }),
+      fn: () =>
+        rdsMgr.restoreFromSnapshot({ targetIdentifier: targetId, snapshotIdentifier: snapId }),
     });
   } else if (action === 'delete') {
     const db = await rdsMgr.getInstance(identifier);

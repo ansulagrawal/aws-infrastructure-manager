@@ -1,5 +1,5 @@
-import { PricingClient, GetProductsCommand } from '@aws-sdk/client-pricing';
-import { ApplicationBlueprint } from '../../config/schemas/index.js';
+import { GetProductsCommand, type PricingClient } from '@aws-sdk/client-pricing';
+import type { ApplicationBlueprint } from '../../config/schemas/index.js';
 import { PricingProvider } from './pricing-provider.js';
 
 export interface CostLineItem {
@@ -43,7 +43,12 @@ export class CostEstimator {
     if (!priceList || priceList.length === 0) return null;
     try {
       const parsed = JSON.parse(priceList[0]!) as {
-        terms?: { OnDemand?: Record<string, { priceDimensions?: Record<string, { pricePerUnit?: { USD?: string } }> }> };
+        terms?: {
+          OnDemand?: Record<
+            string,
+            { priceDimensions?: Record<string, { pricePerUnit?: { USD?: string } }> }
+          >;
+        };
       };
       for (const offer of Object.values(parsed.terms?.OnDemand ?? {})) {
         for (const dim of Object.values(offer.priceDimensions ?? {})) {
@@ -211,14 +216,20 @@ export class CostEstimator {
     }
     if (blueprint.database?.enabled && !blueprint.database.useExisting) {
       if (blueprint.database.multiAz) {
-        warnings.push('Multi-AZ RDS doubles database compute and storage costs compared to Single-AZ.');
+        warnings.push(
+          'Multi-AZ RDS doubles database compute and storage costs compared to Single-AZ.',
+        );
       }
       if (blueprint.database.allocatedStorageGb >= 500) {
-        warnings.push(`Large RDS storage allocation (${blueprint.database.allocatedStorageGb} GiB) increases monthly storage cost.`);
+        warnings.push(
+          `Large RDS storage allocation (${blueprint.database.allocatedStorageGb} GiB) increases monthly storage cost.`,
+        );
       }
     }
     if (blueprint.compute.type === 'ecs-fargate' && blueprint.compute.desiredCount >= 4) {
-      warnings.push(`High Fargate task count (${blueprint.compute.desiredCount}) multiplies compute billing.`);
+      warnings.push(
+        `High Fargate task count (${blueprint.compute.desiredCount}) multiplies compute billing.`,
+      );
     }
     if (blueprint.compute.type === 'ec2' && blueprint.compute.ec2?.instanceType) {
       const t = blueprint.compute.ec2.instanceType;
@@ -227,13 +238,17 @@ export class CostEstimator {
       }
     }
     if (blueprint.network.alb?.enabled && !blueprint.network.alb.useExisting) {
-      warnings.push('Dedicated Application Load Balancer adds fixed hourly + LCU costs; consider sharing an ALB across apps in non-prod.');
+      warnings.push(
+        'Dedicated Application Load Balancer adds fixed hourly + LCU costs; consider sharing an ALB across apps in non-prod.',
+      );
     }
 
     return warnings;
   }
 
-  public async estimateBlueprintDeployment(blueprint: ApplicationBlueprint): Promise<DeploymentCostReport> {
+  public async estimateBlueprintDeployment(
+    blueprint: ApplicationBlueprint,
+  ): Promise<DeploymentCostReport> {
     const region = blueprint.application.region;
     const items: CostLineItem[] = [];
 

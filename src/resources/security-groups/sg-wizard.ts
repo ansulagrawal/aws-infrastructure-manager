@@ -1,14 +1,14 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
-import { AppContext } from '../../cli/app.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import type { AppContext } from '../../cli/app.js';
 import { showInfo, showSuccess, showTable, showWarning } from '../../cli/display.js';
+import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import {
-  SecurityGroupManager,
-  SecurityGroupPreset,
-  SecurityGroupRuleSpec,
   buildPresetSecurityGroupRules,
   isOverlyBroadRule,
+  SecurityGroupManager,
+  type SecurityGroupPreset,
+  type SecurityGroupRuleSpec,
 } from '../../networking/security-group-manager.js';
 import { VpcManager } from '../../networking/vpc-manager.js';
 import { selectExistingVpc } from '../networking/networking-wizard.js';
@@ -40,7 +40,10 @@ export async function runSecurityGroupWizard(ctx: AppContext): Promise<void> {
       options: [
         { value: 'list', label: 'Discover Security Groups' },
         { value: 'inspect', label: 'Inspect Inbound & Outbound Rules' },
-        { value: 'create-preset', label: 'Create Security Group from Preset (ALB / ECS / EC2 / RDS)' },
+        {
+          value: 'create-preset',
+          label: 'Create Security Group from Preset (ALB / ECS / EC2 / RDS)',
+        },
         { value: 'add-rule', label: 'Add Inbound Rule' },
         { value: 'remove-rule', label: 'Remove Inbound Rule' },
         { value: 'delete', label: 'Delete Security Group' },
@@ -105,7 +108,10 @@ export async function runSecurityGroupWizard(ctx: AppContext): Promise<void> {
         options: [
           { value: 'alb', label: 'ALB Security Group (HTTP 80 / HTTPS 443)' },
           { value: 'ecs-app', label: 'ECS Application Security Group (App port from ALB SG only)' },
-          { value: 'ec2-app', label: 'EC2 Application Security Group (App port from ALB SG, SSM preferred)' },
+          {
+            value: 'ec2-app',
+            label: 'EC2 Application Security Group (App port from ALB SG, SSM preferred)',
+          },
           { value: 'rds', label: 'RDS Security Group (DB port from App SG only)' },
         ],
       });
@@ -115,7 +121,10 @@ export async function runSecurityGroupWizard(ctx: AppContext): Promise<void> {
       let appPort: number | undefined;
       let dbPort: number | undefined;
       if (preset !== 'alb') {
-        const useSourceSg = await promptConfirm('Restrict inbound traffic to a source Security Group?', true);
+        const useSourceSg = await promptConfirm(
+          'Restrict inbound traffic to a source Security Group?',
+          true,
+        );
         if (useSourceSg) {
           sourceSgId = await selectExistingSg(sgMgr, vpcId);
         }
@@ -124,7 +133,12 @@ export async function runSecurityGroupWizard(ctx: AppContext): Promise<void> {
         appPort = Number(await promptText({ message: 'Application port:', defaultValue: '3000' }));
       }
       if (preset === 'rds') {
-        dbPort = Number(await promptText({ message: 'Database port (5432 Postgres / 3306 MySQL):', defaultValue: '5432' }));
+        dbPort = Number(
+          await promptText({
+            message: 'Database port (5432 Postgres / 3306 MySQL):',
+            defaultValue: '5432',
+          }),
+        );
       }
 
       const rules = buildPresetSecurityGroupRules({
@@ -186,8 +200,7 @@ export async function runSecurityGroupWizard(ctx: AppContext): Promise<void> {
       if (sourceType === 'sg') {
         rule.sourceSecurityGroupId = await selectExistingSg(sgMgr);
       } else {
-        const detectedIp =
-          (port === 22 || port === 3389) ? await detectCurrentPublicIpCidr() : null;
+        const detectedIp = port === 22 || port === 3389 ? await detectCurrentPublicIpCidr() : null;
         const cidr = await promptText({
           message: 'CIDR block (e.g. 203.0.113.10/32):',
           defaultValue: detectedIp ?? undefined,
@@ -199,7 +212,10 @@ export async function runSecurityGroupWizard(ctx: AppContext): Promise<void> {
       let allowRisky = false;
       if (risk.risky) {
         showWarning(`SECURITY WARNING: ${risk.reason}`);
-        allowRisky = await promptConfirm('Are you sure you want to add this unrestricted public rule?', false);
+        allowRisky = await promptConfirm(
+          'Are you sure you want to add this unrestricted public rule?',
+          false,
+        );
         if (!allowRisky) {
           showInfo('Rule addition aborted.');
           continue;
@@ -248,7 +264,9 @@ export async function runSecurityGroupWizard(ctx: AppContext): Promise<void> {
               protocol: (chosen.IpProtocol as 'tcp' | 'udp' | 'icmp' | '-1') ?? 'tcp',
               fromPort: chosen.FromPort,
               toPort: chosen.ToPort,
-              cidrBlocks: chosen.IpRanges?.map((r) => r.CidrIp).filter((c): c is string => Boolean(c)),
+              cidrBlocks: chosen.IpRanges?.map((r) => r.CidrIp).filter((c): c is string =>
+                Boolean(c),
+              ),
               sourceSecurityGroupId: chosen.UserIdGroupPairs?.[0]?.GroupId,
             },
           ]),
@@ -279,7 +297,10 @@ export async function runSecurityGroupWizard(ctx: AppContext): Promise<void> {
   }
 }
 
-export async function selectExistingSg(sgMgr: SecurityGroupManager, vpcId?: string): Promise<string> {
+export async function selectExistingSg(
+  sgMgr: SecurityGroupManager,
+  vpcId?: string,
+): Promise<string> {
   const sgs = await sgMgr.listSecurityGroups(vpcId);
   if (sgs.length === 0) {
     return promptText({ message: 'Enter Security Group ID (sg-...):' });

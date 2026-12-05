@@ -1,11 +1,11 @@
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { ConfigManager } from '../../src/config/config-manager.js';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BlueprintManager } from '../../src/config/blueprint-manager.js';
-import { CredentialManager } from '../../src/core/credential-manager.js';
+import { ConfigManager } from '../../src/config/config-manager.js';
 import { AccountManager } from '../../src/core/account-manager.js';
+import { CredentialManager } from '../../src/core/credential-manager.js';
 import { RegionManager } from '../../src/core/region-manager.js';
 import { redactSensitiveData } from '../../src/utils/validation.js';
 
@@ -114,7 +114,9 @@ describe('Phase 1 Foundation', () => {
     expect(identity.accountId).toBe('123456789012');
 
     acctMgr.setActiveAccount('123456789012');
-    expect(() => acctMgr.setActiveAccount('999999999999', false)).toThrow(/Unexpected AWS account switch/);
+    expect(() => acctMgr.setActiveAccount('999999999999', false)).toThrow(
+      /Unexpected AWS account switch/,
+    );
     expect(() => acctMgr.assertExpectedAccount('999999999999')).toThrow(/account mismatch/);
     acctMgr.setActiveAccount('999999999999', true);
     expect(acctMgr.getLockedAccountId()).toBe('999999999999');
@@ -125,7 +127,10 @@ describe('Phase 1 Foundation', () => {
     expect(rm.getRegion()).toBe('ap-south-1');
     expect(() => rm.setRegion('invalid-region')).toThrow();
 
-    const redacted = redactSensitiveData({ dbPassword: 'abc', secretArn: 'arn:aws:secretsmanager:x' });
+    const redacted = redactSensitiveData({
+      dbPassword: 'abc',
+      secretArn: 'arn:aws:secretsmanager:x',
+    });
     expect(redacted.dbPassword).toBe('[REDACTED]');
     expect(redacted.secretArn).toBe('arn:aws:secretsmanager:x');
   });
