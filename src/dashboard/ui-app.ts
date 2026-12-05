@@ -464,9 +464,10 @@ async function viewS3AndIam(main) {
         esc(b.name),
         esc(b.region),
         esc(String(b.creationDate || '').slice(0, 10)),
-        '<div class="row-actions"><button class="sm" onclick="inspectS3Ui(\\'' + esc(b.name) + '\\')">Inspect</button><button class="sm danger" onclick="deleteS3Ui(\\'' + esc(b.name) + '\\')">Delete</button></div>'
+        '<div class="row-actions"><button class="sm" onclick="inspectS3Ui(\\'' + esc(b.name) + '\\')">Inspect</button><button class="sm warn" onclick="toggleS3VerUi(\\'' + esc(b.name) + '\\')">Enable Versioning</button><button class="sm danger" onclick="deleteS3Ui(\\'' + esc(b.name) + '\\')">Delete</button></div>'
       ])
     ) +
+    '<div class="card"><h3>Create Least-Privilege EC2 IAM Role</h3><div class="row-actions"><input id="iam-role-name" placeholder="app-ec2-ssm-role" /><button class="primary" onclick="createEc2RoleUi()">Create SSM EC2 Role</button></div></div>' +
     tableHtml('IAM Roles, Users & Groups', ['Kind', 'Name', 'ARN'],
       iamRes.principals.map((p) => [esc(p.kind), esc(p.name), esc(p.arn)])
     ) +
@@ -515,6 +516,31 @@ async function grantS3PermUi() {
 async function inspectS3Ui(name) {
   const res = await api('/api/s3/buckets/' + encodeURIComponent(name));
   document.getElementById('s3-out').innerHTML = '<div class="card"><h3>Bucket Inspection: ' + esc(name) + '</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
+}
+
+async function toggleS3VerUi(name) {
+  await api('/api/s3/buckets/' + encodeURIComponent(name), {
+    method: 'PATCH',
+    body: JSON.stringify({ versioning: 'Enabled', blockPublicAccess: true }),
+  });
+  toast('Enabled versioning & block public access on ' + name, 'success');
+}
+
+async function createEc2RoleUi() {
+  try {
+    const roleName = document.getElementById('iam-role-name').value.trim();
+    await api('/api/iam/roles', {
+      method: 'POST',
+      body: JSON.stringify({
+        roleName,
+        servicePrincipal: 'ec2.amazonaws.com',
+        managedPolicyArns: ['arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore'],
+        createInstanceProfile: true,
+      }),
+    });
+    toast('Created least-privilege EC2 IAM role ' + roleName, 'success');
+    await viewS3AndIam(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 function deleteS3Ui(name) {
@@ -666,6 +692,7 @@ async function viewEc2(main) {
           '<button class="sm" onclick="ec2ActionUi(\\'' + esc(i.InstanceId) + '\\',\\'start\\')">Start</button>' +
           '<button class="sm" onclick="ec2ActionUi(\\'' + esc(i.InstanceId) + '\\',\\'stop\\')">Stop</button>' +
           '<button class="sm warn" onclick="ec2ActionUi(\\'' + esc(i.InstanceId) + '\\',\\'reboot\\')">Reboot</button>' +
+          '<button class="sm" onclick="ec2ResizeUi(\\'' + esc(i.InstanceId) + '\\',\\'' + esc(i.InstanceType) + '\\')">Resize Type</button>' +
           '<button class="sm danger" onclick="ec2TerminateUi(\\'' + esc(i.InstanceId) + '\\')">Terminate</button>' +
         '</div>'
       ])
@@ -702,6 +729,19 @@ async function ec2ActionUi(id, action) {
       body: JSON.stringify({ action }),
     });
     toast('EC2 ' + id + ' ' + action + ' completed.', 'success');
+    await viewEc2(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function ec2ResizeUi(id, currentType) {
+  const instanceType = prompt('New EC2 instance type (handles stop/modify/start in-place):', currentType);
+  if (!instanceType || instanceType === currentType) return;
+  try {
+    await api('/api/ec2/instances/' + encodeURIComponent(id), {
+      method: 'PATCH',
+      body: JSON.stringify({ instanceType }),
+    });
+    toast('Resized EC2 ' + id + ' to ' + instanceType, 'success');
     await viewEc2(document.getElementById('main-view'));
   } catch (e) { toast(e.message, 'error'); }
 }
@@ -937,6 +977,14 @@ async function viewServerlessOps(main) {
         ...params.parameters.map((p) => ['SSM ' + esc(p.Type), esc(p.Name), 'v' + esc(p.Version)]),
       ]
     ) +
+    '<div class="grid-2">' +
+      '<div class="card"><h3>Create Secrets Manager Secret</h3><div class="form-grid"><div class="field"><label>Name</label><input id="sec-name" placeholder="prod/app/api-key" /></div><div class="field"><label>Value</label><input id="sec-val" type="password" /></div></div><button class="primary" onclick="createSecretUi()">Create Secret</button></div>' +
+      '<div class="card"><h3>Put SSM Parameter</h3><div class="form-grid"><div class="field"><label>Name</label><input id="ssm-name" placeholder="/prod/app/PORT" /></div><div class="field"><label>Type</label><select id="ssm-type"><option value="SecureString">SecureString</option><option value="String">String</option></select></div><div class="field"><label>Value</label><input id="ssm-val" type="password" /></div></div><button class="primary" onclick="putSsmUi()">Save Parameter</button></div>' +
+    '</div>' +
+    '<div class="grid-2">' +
+      '<div class="card"><h3>Create SQS Queue (+ DLQ)</h3><div class="row-actions"><input id="sqs-new" placeholder="jobs-queue" /><button class="primary" onclick="createSqsUi()">Create Standard Queue + DLQ</button></div></div>' +
+      '<div class="card"><h3>Create SNS Topic</h3><div class="row-actions"><input id="sns-new" placeholder="app-alerts" /><button class="primary" onclick="createSnsUi()">Create Topic</button></div></div>' +
+    '</div>' +
     '<div id="ops-out"></div>';
   void topics;
 }
@@ -964,6 +1012,38 @@ async function sendSqsUi(queueUrl) {
 async function invalidateCfUi(distributionId) {
   const res = await api('/api/cloudfront/invalidate', { method: 'POST', body: JSON.stringify({ distributionId, paths: ['/*'] }) });
   toast('CloudFront invalidation created: ' + res.invalidationId, 'success');
+}
+
+async function createSecretUi() {
+  try {
+    const res = await api('/api/secrets', { method: 'POST', body: JSON.stringify({ name: document.getElementById('sec-name').value, secretString: document.getElementById('sec-val').value }) });
+    toast('Created secret: ' + res.arn, 'success');
+    await viewServerlessOps(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function putSsmUi() {
+  try {
+    const res = await api('/api/ssm/parameters', { method: 'POST', body: JSON.stringify({ name: document.getElementById('ssm-name').value, type: document.getElementById('ssm-type').value, value: document.getElementById('ssm-val').value }) });
+    toast('Saved SSM parameter (v' + res.version + ')', 'success');
+    await viewServerlessOps(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function createSqsUi() {
+  try {
+    const res = await api('/api/sqs/queues', { method: 'POST', body: JSON.stringify({ name: document.getElementById('sqs-new').value, fifo: false, createDeadLetterQueue: true }) });
+    toast('Created queue: ' + res.queueUrl, 'success');
+    await viewServerlessOps(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function createSnsUi() {
+  try {
+    const res = await api('/api/sns/topics', { method: 'POST', body: JSON.stringify({ name: document.getElementById('sns-new').value }) });
+    toast('Created SNS topic: ' + res.topicArn, 'success');
+    await viewServerlessOps(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 async function viewHistorySettings(main) {
