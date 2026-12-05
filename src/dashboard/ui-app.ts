@@ -153,9 +153,69 @@ async function renderPage() {
   }
 }
 
+async function connectProfileFromOverview(useDefaultChain) {
+  try {
+    const profileName = document.getElementById('ov-prof-sel')?.value || '';
+    const region = document.getElementById('region-select')?.value || undefined;
+    await api('/api/session/profile', {
+      method: 'POST',
+      body: JSON.stringify({
+        profileName: useDefaultChain ? undefined : profileName,
+        useDefaultChain: Boolean(useDefaultChain),
+        region,
+        allowAccountSwitch: true,
+      }),
+    });
+    await loadOverview();
+    toast('AWS session connected!', 'success');
+    await renderPage();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function connectTempKeysFromOverview() {
+  try {
+    await api('/api/session/credentials', {
+      method: 'POST',
+      body: JSON.stringify({
+        accessKeyId: document.getElementById('ov-ak').value.trim(),
+        secretAccessKey: document.getElementById('ov-sk').value.trim(),
+        sessionToken: document.getElementById('ov-st').value.trim() || undefined,
+        region: document.getElementById('region-select')?.value || undefined,
+        allowAccountSwitch: true,
+      }),
+    });
+    await loadOverview();
+    toast('Temporary in-memory AWS session connected!', 'success');
+    await renderPage();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
 async function viewOverview(main) {
   await loadOverview();
   const d = state.overview;
+  if (d.authenticated === false) {
+    const profiles = d.discoveredProfiles || [];
+    main.innerHTML =
+      '<div class="card"><h3>Connect AWS Account</h3>' +
+        '<p class="muted">No active AWS session yet. Select a local profile from <code>~/.aws</code>, retry the default credential chain, or enter temporary credentials in memory (never written to disk).</p>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>Discovered Local AWS Profiles</label><select id="ov-prof-sel">' +
+            (profiles.length ? profiles.map((p) => '<option value="' + esc(p.name) + '">' + esc(p.name + (p.isSso ? ' (SSO)' : '')) + '</option>').join('') : '<option value="">No profiles found in ~/.aws</option>') +
+          '</select></div>' +
+        '</div>' +
+        '<div class="row-actions" style="margin-bottom:14px;">' +
+          (profiles.length ? '<button class="primary" onclick="connectProfileFromOverview(false)">Connect Selected Profile</button>' : '') +
+          '<button onclick="connectProfileFromOverview(true)">Try Default Credential Chain</button>' +
+        '</div>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>Temporary Access Key ID</label><input id="ov-ak" placeholder="AKIA..." /></div>' +
+          '<div class="field"><label>Temporary Secret Access Key</label><input id="ov-sk" type="password" /></div>' +
+          '<div class="field"><label>Session Token (optional)</label><input id="ov-st" type="password" /></div>' +
+        '</div>' +
+        '<button class="primary" onclick="connectTempKeysFromOverview()">Connect with In-Memory Keys</button>' +
+      '</div>';
+    return;
+  }
   const sm = d.summary;
   const kpis = [
     ['Running EC2', sm.runningEc2Count + ' / ' + sm.totalEc2Count, 'running / total'],
@@ -2172,7 +2232,7 @@ async function viewHistorySettings(main) {
       '</div>' +
       '<div class="card"><h3>Configurable Runtime Settings (' + esc(settings.configDir) + ')</h3>' +
         '<div class="form-grid">' +
-          '<div class="field"><label>Default AWS Region</label><select id="cfg-region">' + regRes.regions.map((r) => '<option value="' + esc(r) + '"' + (r === s.defaultRegion ? ' selected' : '') + '>' + esc(r) + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>Default AWS Region</label><select id="cfg-region">' + regRes.regions.map((r) => { const rc = typeof r === 'string' ? r : r.code; return '<option value="' + esc(rc) + '"' + (rc === s.defaultRegion ? ' selected' : '') + '>' + esc(rc) + '</option>'; }).join('') + '</select></div>' +
           '<div class="field"><label>Default Environment</label><select id="cfg-env"><option value="development">development</option><option value="staging">staging</option><option value="production">production</option><option value="sandbox">sandbox</option></select></div>' +
           '<div class="field"><label>Server Log Level</label><select id="cfg-log-lvl"><option value="debug">debug</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select></div>' +
           '<div class="field"><label>Console Stdout Logs</label><select id="cfg-console-log"><option value="true">Enabled</option><option value="false">Disabled</option></select></div>' +

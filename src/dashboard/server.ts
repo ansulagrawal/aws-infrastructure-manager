@@ -8,7 +8,12 @@ import { AppLogger, type ServerLogLevel } from '../core/logger.js';
 import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
 import { classifyAwsError } from '../utils/errors.js';
 import { awsRegionSchema } from '../utils/validation.js';
-import { type ApiContext, type ApiResponse, jsonResponse } from './api-helpers.js';
+import {
+  type ApiContext,
+  type ApiResponse,
+  getOptionalSessionState,
+  jsonResponse,
+} from './api-helpers.js';
 import { handleBlueGreenAndGitHubRoutes } from './bluegreen-github-routes.js';
 import { handleOrchestrationApiRoute } from './orchestration-routes.js';
 import { handleServiceApiRoute } from './service-routes.js';
@@ -124,15 +129,25 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
       }
 
       if (method === 'GET' && url.pathname === '/api/health') {
-        const state = ctx.session.requireActive();
+        const state = getOptionalSessionState(ctx.session);
+        if (!state) {
+          return jsonResponse(200, {
+            ok: true,
+            authenticated: false,
+            accountId: null,
+            region: ctx.session.regionManager.getRegion(),
+          });
+        }
         return jsonResponse(200, { ok: true, accountId: state.accountId, region: state.region });
       }
 
       if (method === 'GET' && url.pathname === '/api/regions') {
-        const state = ctx.session.requireActive();
-        const regions = await ctx.session.regionManager
-          .listAvailableRegions(state.credentials)
-          .catch(() => COMMON_AWS_REGIONS);
+        const state = getOptionalSessionState(ctx.session);
+        const regions = state
+          ? await ctx.session.regionManager
+              .listAvailableRegions(state.credentials)
+              .catch(() => COMMON_AWS_REGIONS)
+          : COMMON_AWS_REGIONS;
         return jsonResponse(200, { regions });
       }
 
@@ -140,8 +155,11 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
         try {
           const parsedBody = bodyText ? (JSON.parse(bodyText) as { region?: string }) : {};
           const parsed = awsRegionSchema.parse(parsedBody?.region ?? '');
-          const next = ctx.session.setRegion(parsed);
-          return jsonResponse(200, { ok: true, region: next.region });
+          const state = getOptionalSessionState(ctx.session);
+          const nextRegion = state
+            ? ctx.session.setRegion(parsed).region
+            : ctx.session.regionManager.setRegion(parsed);
+          return jsonResponse(200, { ok: true, region: nextRegion });
         } catch (err) {
           return jsonResponse(400, {
             ok: false,
@@ -151,13 +169,48 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
       }
 
       if (method === 'GET' && url.pathname === '/api/overview') {
-        const state = ctx.session.requireActive();
+        const state = getOptionalSessionState(ctx.session);
+        if (!state) {
+          const discoveredProfiles = await ctx.session.credentialsManager
+            .discoverProfiles()
+            .catch(() => []);
+          return jsonResponse(200, {
+            authenticated: false,
+            session: {
+              accountId: 'NOT_CONNECTED',
+              region: ctx.session.regionManager.getRegion(),
+              arn: 'Authenticate via Profile or Temporary Credentials',
+            },
+            discoveredProfiles,
+            summary: {
+              runningEc2Count: 0,
+              totalEc2Count: 0,
+              ecsServicesCount: 0,
+              ecsClustersCount: 0,
+              ecsRunningTasksCount: 0,
+              lambdaFunctionsCount: 0,
+              rdsInstancesCount: 0,
+              albCount: 0,
+              cloudFrontDistributionsCount: 0,
+              sqsQueuesCount: 0,
+              snsTopicsCount: 0,
+              s3BucketsCount: 0,
+              vpcsCount: 0,
+              managedStacksCount: 0,
+              localDeploymentsCount: ctx.configManager.listDeployments().length,
+            },
+            ecsServices: [],
+            ec2Instances: [],
+            rdsDatabases: [],
+            loadBalancers: [],
+          });
+        }
         const overview = await collectLiveInfrastructureOverview({
           sessionState: state,
           clients: ctx.clients,
           configManager: ctx.configManager,
         });
-        return jsonResponse(200, overview);
+        return jsonResponse(200, { authenticated: true, ...overview });
       }
 
       // Full Service CRUD & Lifecycle Routes

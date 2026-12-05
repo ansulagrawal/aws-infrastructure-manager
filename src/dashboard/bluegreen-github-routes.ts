@@ -156,7 +156,7 @@ export async function handleBlueGreenAndGitHubRoutes(
     return jsonResponse(200, {
       session: { accountId: active.accountId, region: regions, arn: active.arn },
       ghCliStatus,
-      regions: COMMON_AWS_REGIONS,
+      regions: COMMON_AWS_REGIONS.map((r) => r.code),
       presets: BUILTIN_BLUEGREEN_PRESETS,
       savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.bluegreen.yaml'),
       albs: albsWithListeners,
@@ -498,7 +498,7 @@ export async function handleBlueGreenAndGitHubRoutes(
       ghCliStatus,
       presets: BUILTIN_REACT_FRONTEND_PRESETS,
       savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.frontend.yaml'),
-      regions: COMMON_AWS_REGIONS,
+      regions: COMMON_AWS_REGIONS.map((r) => r.code),
       s3Buckets: s3Buckets.map((b) => ({
         name: b.name,
         region: b.region ?? active.region,

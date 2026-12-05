@@ -26,6 +26,7 @@ import {
   type ApiContext,
   type ApiResponse,
   assertDestructiveApiConfirmation,
+  getOptionalSessionState,
   jsonResponse,
   parseJsonBody,
   runLoggedApiOperation,
@@ -38,33 +39,44 @@ export async function handleOrchestrationApiRoute(
   bodyText: string,
 ): Promise<ApiResponse | null> {
   const path = url.pathname;
-  const active = ctx.session.requireActive();
+  const sessionState = getOptionalSessionState(ctx.session);
 
-  // ---------------- Session Profiles & Settings ----------------
+  // ---------------- Session Profiles & Settings (Available before & after login) ----------------
   if (method === 'GET' && path === '/api/profiles') {
     const profiles = await ctx.session.credentialsManager.discoverProfiles();
     return jsonResponse(200, {
-      currentProfile: active.profileName ?? null,
-      currentAccountId: active.accountId,
-      currentRegion: active.region,
-      authMethod: active.authMethod,
+      authenticated: Boolean(sessionState),
+      currentProfile: sessionState?.profileName ?? null,
+      currentAccountId: sessionState?.accountId ?? null,
+      currentRegion: sessionState?.region ?? ctx.session.regionManager.getRegion(),
+      authMethod: sessionState?.authMethod ?? null,
       profiles,
     });
   }
 
   if (method === 'POST' && path === '/api/session/profile') {
     const body = parseJsonBody<{
-      profileName: string;
+      profileName?: string;
+      useDefaultChain?: boolean;
       region?: string;
       allowAccountSwitch?: boolean;
     }>(bodyText);
-    const resolution = await ctx.session.credentialsManager.createProfileProvider(
-      body.profileName,
-      body.region,
-    );
+    const fallbackRegion =
+      body.region ?? sessionState?.region ?? ctx.session.regionManager.getRegion();
+    const resolution =
+      body.useDefaultChain || !body.profileName
+        ? ctx.session.credentialsManager.createDefaultProvider(fallbackRegion)
+        : await ctx.session.credentialsManager.createProfileProvider(
+            body.profileName,
+            fallbackRegion,
+          );
     const nextState = await ctx.session.activate(resolution, {
-      region: body.region ?? resolution.inferredRegion ?? active.region,
-      allowAccountSwitch: Boolean(body.allowAccountSwitch),
+      region: body.region ?? resolution.inferredRegion ?? fallbackRegion,
+      allowAccountSwitch: !sessionState || Boolean(body.allowAccountSwitch),
+    });
+    ctx.logger.info(`Authenticated AWS session (${nextState.accountId} in ${nextState.region})`, {
+      profileName: nextState.profileName,
+      authMethod: nextState.authMethod,
     });
     return jsonResponse(200, {
       ok: true,
@@ -73,6 +85,39 @@ export async function handleOrchestrationApiRoute(
         arn: nextState.arn,
         region: nextState.region,
         profileName: nextState.profileName,
+        authMethod: nextState.authMethod,
+      },
+    });
+  }
+
+  if (method === 'POST' && path === '/api/session/credentials') {
+    const body = parseJsonBody<{
+      accessKeyId: string;
+      secretAccessKey: string;
+      sessionToken?: string;
+      region?: string;
+      allowAccountSwitch?: boolean;
+    }>(bodyText);
+    const fallbackRegion =
+      body.region ?? sessionState?.region ?? ctx.session.regionManager.getRegion();
+    const resolution = ctx.session.credentialsManager.setInMemoryTemporaryCredentials({
+      accessKeyId: body.accessKeyId,
+      secretAccessKey: body.secretAccessKey,
+      sessionToken: body.sessionToken,
+    });
+    const nextState = await ctx.session.activate(resolution, {
+      region: fallbackRegion,
+      allowAccountSwitch: !sessionState || Boolean(body.allowAccountSwitch),
+    });
+    ctx.logger.info(
+      `Authenticated AWS temporary session (${nextState.accountId} in ${nextState.region})`,
+    );
+    return jsonResponse(200, {
+      ok: true,
+      session: {
+        accountId: nextState.accountId,
+        arn: nextState.arn,
+        region: nextState.region,
         authMethod: nextState.authMethod,
       },
     });
@@ -122,6 +167,9 @@ export async function handleOrchestrationApiRoute(
     ctx.logger.info('Infrastructure defaults updated');
     return jsonResponse(200, { ok: true, defaults: ctx.configManager.loadDefaults() });
   }
+
+  // All resource orchestration & AWS inspection routes below require an active session
+  const active = ctx.session.requireActive();
 
   // ---------------- Blueprints & Complete Stack Orchestration ----------------
   if (method === 'GET' && path === '/api/blueprints') {

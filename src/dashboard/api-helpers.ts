@@ -1,7 +1,7 @@
 import type { AwsClientFactory } from '../aws/clients/client-factory.js';
 import type { BlueprintManager } from '../config/blueprint-manager.js';
 import type { ConfigManager } from '../config/config-manager.js';
-import type { AwsSession } from '../core/aws-session.js';
+import type { ActiveSessionState, AwsSession } from '../core/aws-session.js';
 import type { AppLogger } from '../core/logger.js';
 import { classifyAwsError, SafetyViolationError, ValidationError } from '../utils/errors.js';
 import { redactSensitiveData } from '../utils/validation.js';
@@ -18,6 +18,17 @@ export interface ApiResponse {
   statusCode: number;
   contentType: string;
   body: string;
+}
+
+export function getOptionalSessionState(session: AwsSession): ActiveSessionState | null {
+  if (typeof session.getState === 'function') {
+    return session.getState();
+  }
+  try {
+    return session.requireActive();
+  } catch {
+    return null;
+  }
 }
 
 export function jsonResponse(statusCode: number, data: unknown): ApiResponse {
