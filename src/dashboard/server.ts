@@ -54,8 +54,25 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
     method: string,
     rawUrl: string,
     bodyText = '',
+    headers?: Record<string, string | string[] | undefined>,
   ): Promise<ApiResponse> {
     const url = new URL(rawUrl, 'http://127.0.0.1');
+
+    // Localhost CSRF protection for mutating requests
+    const originHeader = Array.isArray(headers?.['origin'])
+      ? headers?.['origin'][0]
+      : headers?.['origin'];
+    if (
+      ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) &&
+      originHeader &&
+      !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(originHeader)
+    ) {
+      return jsonResponse(403, {
+        ok: false,
+        code: 'SAFETY_VIOLATION',
+        error: `Cross-origin request blocked from origin '${originHeader}'.`,
+      });
+    }
 
     try {
       // Static Frontend Assets
@@ -147,8 +164,17 @@ export async function startDashboardServer(
     const bodyText = ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method ?? '')
       ? await readBodyText(req)
       : '';
-    const result = await route(req.method ?? 'GET', req.url ?? '/', bodyText);
-    res.writeHead(result.statusCode, { 'Content-Type': result.contentType });
+    const result = await route(req.method ?? 'GET', req.url ?? '/', bodyText, req.headers);
+    const securityHeaders: Record<string, string> = {
+      'Content-Type': result.contentType,
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+    };
+    if ((req.url ?? '').startsWith('/api/')) {
+      securityHeaders['Cache-Control'] = 'no-store';
+    }
+    res.writeHead(result.statusCode, securityHeaders);
     res.end(result.body);
   });
 

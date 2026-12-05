@@ -12,6 +12,10 @@ import { parseCliArgs } from '../index.js';
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const flags = parseCliArgs(args);
+  if (flags.help) {
+    console.log('Usage: bun run dashboard [--profile <name>] [--region <region>] [--port <number>]');
+    return;
+  }
   let port = 4310;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--port' && args[i + 1]) {

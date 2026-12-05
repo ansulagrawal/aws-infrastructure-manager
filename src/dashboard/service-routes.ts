@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   ApiContext,
   ApiResponse,
@@ -371,6 +373,24 @@ export async function handleServiceApiRoute(
   if (method === 'GET' && path === '/api/ec2/keypairs') {
     return jsonResponse(200, { keyPairs: await ec2Mgr.listKeyPairs() });
   }
+  if (method === 'POST' && path === '/api/ec2/keypairs') {
+    const body = parseJsonBody<{ keyName: string; keyType?: 'ed25519' | 'rsa' }>(bodyText);
+    const created = await runLoggedApiOperation({
+      ctx,
+      operation: 'CreateEc2KeyPair',
+      resourceType: 'ec2',
+      resourceId: body.keyName,
+      fn: () => ec2Mgr.createKeyPair(body.keyName, body.keyType ?? 'ed25519'),
+    });
+    const pemPath = join(ctx.configManager.getPaths().profiles, `${created.keyName}.pem`);
+    writeFileSync(pemPath, created.keyMaterial, { encoding: 'utf8', mode: 0o400 });
+    return jsonResponse(201, {
+      ok: true,
+      keyName: created.keyName,
+      keyPairId: created.keyPairId,
+      savedPemPath: pemPath,
+    });
+  }
   if (method === 'POST' && path === '/api/ec2/instances') {
     const body = parseJsonBody<LaunchEc2Config>(bodyText);
     const launched = await runLoggedApiOperation({
@@ -706,6 +726,28 @@ export async function handleServiceApiRoute(
     const repo = url.searchParams.get('repository') ?? '';
     return jsonResponse(200, { images: await ecrMgr.listImages(repo) });
   }
+  if (method === 'DELETE' && path === '/api/ecr/repositories') {
+    const body = parseJsonBody<{
+      repositoryName: string;
+      force?: boolean;
+      confirmAccountId?: string;
+      confirmText?: string;
+    }>(bodyText);
+    await assertDestructiveApiConfirmation({
+      ctx,
+      body,
+      expectedText: body.repositoryName,
+      actionLabel: 'Delete ECR Repository',
+    });
+    await runLoggedApiOperation({
+      ctx,
+      operation: 'DeleteEcrRepository',
+      resourceType: 'ecr',
+      resourceId: body.repositoryName,
+      fn: () => ecrMgr.deleteRepository(body.repositoryName, Boolean(body.force)),
+    });
+    return jsonResponse(200, { ok: true });
+  }
 
   // ---------------- ALB, Target Groups, ACM & Route 53 ----------------
   const albMgr = new AlbManager(ctx.clients.elbv2());
@@ -744,8 +786,86 @@ export async function handleServiceApiRoute(
     });
     return jsonResponse(201, { ok: true, rule });
   }
+  if (method === 'POST' && path === '/api/alb/listeners') {
+    const body = parseJsonBody<{
+      loadBalancerArn: string;
+      protocol: 'HTTP' | 'HTTPS';
+      port?: number;
+      action?: 'forward' | 'redirect-https' | 'fixed-response';
+      targetGroupArn?: string;
+      certificateArn?: string;
+    }>(bodyText);
+    const listener = await runLoggedApiOperation({
+      ctx,
+      operation: 'CreateAlbListener',
+      resourceType: 'listener',
+      resourceId: body.loadBalancerArn,
+      changesSummary: body,
+      fn: () =>
+        body.protocol === 'HTTPS'
+          ? albMgr.createHttpsListener({
+              loadBalancerArn: body.loadBalancerArn,
+              port: body.port,
+              certificateArn: body.certificateArn!,
+              targetGroupArn: body.targetGroupArn!,
+            })
+          : albMgr.createHttpListener({
+              loadBalancerArn: body.loadBalancerArn,
+              port: body.port,
+              action: body.action ?? 'redirect-https',
+              targetGroupArn: body.targetGroupArn,
+            }),
+    });
+    return jsonResponse(201, { ok: true, listener });
+  }
+  if (method === 'DELETE' && path === '/api/alb/load-balancers') {
+    const body = parseJsonBody<{ loadBalancerArn: string; confirmAccountId?: string; confirmText?: string }>(bodyText);
+    await assertDestructiveApiConfirmation({
+      ctx,
+      body,
+      expectedText: body.loadBalancerArn,
+      actionLabel: 'Delete ALB',
+    });
+    await runLoggedApiOperation({
+      ctx,
+      operation: 'DeleteAlb',
+      resourceType: 'alb',
+      resourceId: body.loadBalancerArn,
+      fn: () => albMgr.deleteLoadBalancer(body.loadBalancerArn),
+    });
+    return jsonResponse(200, { ok: true });
+  }
   if (method === 'GET' && path === '/api/target-groups') {
     return jsonResponse(200, { targetGroups: await tgMgr.listTargetGroups() });
+  }
+  if (method === 'POST' && path === '/api/target-groups') {
+    const body = parseJsonBody<Parameters<TargetGroupManager['createTargetGroup']>[0]>(bodyText);
+    const tg = await runLoggedApiOperation({
+      ctx,
+      operation: 'CreateTargetGroup',
+      resourceType: 'target-group',
+      resourceId: body.name,
+      changesSummary: body,
+      fn: () => tgMgr.createTargetGroup(body),
+    });
+    return jsonResponse(201, { ok: true, targetGroup: tg });
+  }
+  if (method === 'DELETE' && path === '/api/target-groups') {
+    const body = parseJsonBody<{ targetGroupArn: string; confirmAccountId?: string; confirmText?: string }>(bodyText);
+    await assertDestructiveApiConfirmation({
+      ctx,
+      body,
+      expectedText: body.targetGroupArn,
+      actionLabel: 'Delete Target Group',
+    });
+    await runLoggedApiOperation({
+      ctx,
+      operation: 'DeleteTargetGroup',
+      resourceType: 'target-group',
+      resourceId: body.targetGroupArn,
+      fn: () => tgMgr.deleteTargetGroup(body.targetGroupArn),
+    });
+    return jsonResponse(200, { ok: true });
   }
   if (method === 'GET' && path === '/api/target-groups/health') {
     const arn = url.searchParams.get('arn') ?? '';
@@ -767,6 +887,17 @@ export async function handleServiceApiRoute(
   }
   if (method === 'GET' && path === '/api/route53/zones') {
     return jsonResponse(200, { zones: await r53Mgr.listHostedZones() });
+  }
+  if (method === 'POST' && path === '/api/route53/zones') {
+    const body = parseJsonBody<{ domainName: string; comment?: string }>(bodyText);
+    const zone = await runLoggedApiOperation({
+      ctx,
+      operation: 'CreateHostedZone',
+      resourceType: 'route53-zone',
+      resourceId: body.domainName,
+      fn: () => r53Mgr.createHostedZone(body.domainName, body.comment),
+    });
+    return jsonResponse(201, { ok: true, zone });
   }
   if (method === 'GET' && path === '/api/route53/records') {
     const zoneId = url.searchParams.get('zoneId') ?? '';
@@ -910,6 +1041,46 @@ export async function handleServiceApiRoute(
       fn: () => secMgr.putParameter(body),
     });
     return jsonResponse(201, { ok: true, version });
+  }
+  if (method === 'POST' && path === '/api/ssm/parameters/reveal') {
+    const body = parseJsonBody<{ name: string; withDecryption?: boolean; confirmReveal: boolean }>(bodyText);
+    if (!body.confirmReveal) {
+      return jsonResponse(400, { ok: false, error: 'Explicit confirmReveal=true required.' });
+    }
+    return jsonResponse(200, await secMgr.getParameterValue(body.name, Boolean(body.withDecryption)));
+  }
+  if (method === 'DELETE' && path === '/api/sqs/queues') {
+    const body = parseJsonBody<{ queueUrl: string; confirmAccountId?: string; confirmText?: string }>(bodyText);
+    const queueName = body.queueUrl.split('/').pop() ?? body.queueUrl;
+    await assertDestructiveApiConfirmation({
+      ctx,
+      body,
+      expectedText: queueName,
+      actionLabel: 'Delete SQS Queue',
+    });
+    await runLoggedApiOperation({
+      ctx,
+      operation: 'DeleteSqsQueue',
+      resourceType: 'sqs',
+      resourceId: queueName,
+      fn: () => msgMgr.deleteQueue(body.queueUrl),
+    });
+    return jsonResponse(200, { ok: true });
+  }
+  if (method === 'POST' && path === '/api/sns/subscribe') {
+    const body = parseJsonBody<{
+      topicArn: string;
+      protocol: 'sqs' | 'email' | 'https' | 'lambda';
+      endpoint: string;
+    }>(bodyText);
+    const subscriptionArn = await runLoggedApiOperation({
+      ctx,
+      operation: 'SubscribeSnsTopic',
+      resourceType: 'sns',
+      resourceId: body.topicArn,
+      fn: () => msgMgr.subscribe(body),
+    });
+    return jsonResponse(201, { ok: true, subscriptionArn });
   }
 
   const msgMgr = new SqsSnsManager(ctx.clients.sqs(), ctx.clients.sns());
