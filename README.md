@@ -47,11 +47,13 @@ bun run dev -- --profile production --region ap-south-1
 bun run dev -- --validate-blueprint blueprints/acme-api.yaml
 ```
 
-Start the optional **read-only localhost Web Dashboard** (bound to `127.0.0.1:4310`, or launchable from the CLI's **View Running Infrastructure Dashboard** menu):
+Start the **Full Local Web Control Plane & Backend API** (bound to `127.0.0.1:4310`, or launchable from the CLI's **View Running Infrastructure Dashboard** menu):
 
 ```bash
 bun run dashboard
 ```
+
+The Web Control Plane exposes all CLI capabilities (Complete Stack Deployments, Blueprint Validation & CloudFormation Change Sets, Discovery & Import, Live Reconciliation, Dependency-Safe Deletion with Account + Typed Confirmation, S3 & IAM Policy Merger, VPC/SG, EC2, RDS & RDS-ECS Wiring, ECS Fargate & Task Debugger, ECR, ALB/Target Groups/ACM/Route 53, Lambda, CloudWatch Logs, Secrets Manager & SSM, SQS/SNS, CloudFront, Audit History & Settings) through local REST endpoints backed by AWS SDK v3.
 
 Type-check and run unit tests:
 

@@ -190,7 +190,7 @@ describe('Live Overview & Optional Read-Only Dashboard', () => {
     const htmlRes = await handle('GET', '/');
     expect(htmlRes.statusCode).toBe(200);
     expect(htmlRes.contentType).toContain('text/html');
-    expect(htmlRes.body).toContain('AWS INFRASTRUCTURE MANAGER');
+    expect(htmlRes.body).toContain('AWS Infrastructure Manager');
 
     const healthRes = await handle('GET', '/api/health');
     expect(healthRes.statusCode).toBe(200);
