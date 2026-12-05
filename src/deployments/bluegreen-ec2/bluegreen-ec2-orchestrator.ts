@@ -175,6 +175,44 @@ export const BUILTIN_BLUEGREEN_PRESETS: Array<{
       },
     },
   },
+  {
+    id: 'php-bluegreen',
+    label: 'PHP Blue/Green EC2 + ECR + ALB Template',
+    description: 'Reusable PHP container Blue/Green EC2 + ECR + Shared ALB template (port 80)',
+    defaults: {
+      appName: 'my-php-api',
+      domainName: 'php-api.example.com',
+      githubRepo: 'org/php-repo',
+      preferredAlbName: 'shared-app-lb',
+      environment: 'production',
+      region: 'ap-south-1',
+      blueGreen: {
+        bluePort: 5001,
+        greenPort: 5002,
+        containerPort: 80,
+        healthCheckPath: '/health',
+      },
+    },
+  },
+  {
+    id: 'python-bluegreen',
+    label: 'Python Blue/Green EC2 + ECR + ALB Template',
+    description: 'Reusable template matching backend/python/.github/workflows/deploy.yml (port 8000)',
+    defaults: {
+      appName: 'my-python-api',
+      domainName: 'python-api.example.com',
+      githubRepo: 'org/python-repo',
+      preferredAlbName: 'shared-app-lb',
+      environment: 'production',
+      region: 'ap-south-1',
+      blueGreen: {
+        bluePort: 5001,
+        greenPort: 5002,
+        containerPort: 8000,
+        healthCheckPath: '/health',
+      },
+    },
+  },
 ];
 
 export function buildDockerSsmBootstrapUserData(osFamily: OsFamily): string {

@@ -1,0 +1,17 @@
+templateId: python-bluegreen
+name: Python Blue/Green EC2 + ECR + ALB Template
+description: Reusable Python Blue/Green EC2 + ECR + Shared ALB template matching backend/python/.github/workflows/deploy.yml (CONTAINER_PORT=8000)
+appName: my-python-api
+environment: production
+region: ap-south-1
+preferredAlbName: shared-app-lb
+domainName: python-api.example.com
+github:
+  repoUrlOrSlug: org/python-repo
+  sourceBranch: setup
+  targetBranch: main
+blueGreen:
+  bluePort: 5001
+  greenPort: 5002
+  containerPort: 8000
+  healthCheckPath: /health

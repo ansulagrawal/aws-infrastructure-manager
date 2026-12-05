@@ -1,0 +1,17 @@
+templateId: php-bluegreen
+name: PHP Blue/Green EC2 + ECR + ALB Template
+description: Reusable PHP Blue/Green EC2 + ECR + Shared ALB template (CONTAINER_PORT=80)
+appName: my-php-api
+environment: production
+region: ap-south-1
+preferredAlbName: shared-app-lb
+domainName: php-api.example.com
+github:
+  repoUrlOrSlug: org/php-repo
+  sourceBranch: setup
+  targetBranch: main
+blueGreen:
+  bluePort: 5001
+  greenPort: 5002
+  containerPort: 80
+  healthCheckPath: /health
