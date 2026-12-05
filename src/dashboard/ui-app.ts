@@ -10,6 +10,7 @@ const state = {
 const NAV_ITEMS = [
   { group: 'Monitor & Deploy' },
   { id: 'overview', label: 'Live Overview' },
+  { id: 'bluegreen-github', label: 'Blue/Green EC2 + GitHub' },
   { id: 'deploy', label: 'Deploy & Blueprints' },
   { id: 'discovery', label: 'Discovery & Import' },
   { id: 'reconcile', label: 'Update & Reconcile' },
@@ -120,6 +121,7 @@ async function renderPage() {
     if (!state.overview) await loadOverview();
     switch (state.page) {
       case 'overview': return await viewOverview(main);
+      case 'bluegreen-github': return await viewBlueGreenGitHub(main);
       case 'deploy': return await viewDeployAndBlueprints(main);
       case 'discovery': return await viewDiscovery(main);
       case 'reconcile': return await viewReconcile(main);
@@ -167,6 +169,365 @@ async function viewOverview(main) {
     tableHtml('Application Load Balancers & Target Health', ['Name', 'Scheme', 'State', 'DNS', 'Targets'],
       d.loadBalancers.map((lb) => [esc(lb.name), esc(lb.scheme), badge(lb.state), esc(lb.dnsName), lb.targetGroups.map((t) => esc(t.name + ' (' + t.healthyCount + '/' + t.totalTargets + ')')).join(', ') || '-'])
     );
+}
+
+async function viewBlueGreenGitHub(main) {
+  const boot = await api('/api/bluegreen/bootstrap');
+  window._bgBoot = boot;
+
+  const presets = [
+    ...boot.presets.map((p) => ({ id: p.id, label: p.label, data: p.defaults })),
+    ...boot.savedTemplates.map((t) => ({ id: t.templateId || t.appName, label: 'Saved: ' + (t.templateId || t.appName), data: t })),
+  ];
+  window._bgPresets = presets;
+
+  const ghPill = boot.ghCliStatus.authenticated
+    ? '<span class="badge ok">gh CLI Authenticated (Will use gh CLI automatically)</span>'
+    : boot.ghCliStatus.installed
+      ? '<span class="badge warn-b">gh CLI installed (not logged in) — enter PAT or run gh auth login</span>'
+      : '<span class="badge warn-b">gh CLI not installed — enter GitHub PAT (in-memory only)</span>';
+
+  const instanceTypes = ['t3.micro', 't3.small', 't3.medium', 't3.large', 't4g.micro', 't4g.small', 't4g.medium', 'm6i.large'];
+
+  main.innerHTML =
+    '<div class="card"><h3><span>DotNet Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD</span>' + ghPill + '</h3>' +
+      '<p class="muted">Template matched to <code>.github/workflows/deploy.yml</code>. Each server gets its own isolated ECR, EC2 (Docker+SSM), Security Group, and Blue/Green Target Groups while sharing the selected ALB via host-header routing.</p>' +
+      '<div class="form-grid">' +
+        '<div class="field"><label>Select Template / Server Preset</label><select id="bg-preset" onchange="applyBgPreset()">' + presets.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label>App Name (vars.APP_NAME)</label><input id="bg-app" /></div>' +
+        '<div class="field"><label>Environment</label><select id="bg-env"><option value="production">production</option><option value="staging">staging</option><option value="development">development</option></select></div>' +
+        '<div class="field"><label>Domain / Host Header</label><input id="bg-domain" placeholder="crm.api.example.com" /></div>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="grid-2">' +
+      '<div class="card"><h3>1. Shared ALB, Listener & Route 53</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>Shared ALB (e.g. shared-app-lb)</label><select id="bg-alb" onchange="onBgAlbChange()">' +
+            (boot.albs.length ? boot.albs.map((a) => '<option value="' + esc(a.arn) + '">' + esc(a.name + ' (' + a.vpcId + ')') + '</option>').join('') : '<option value="">No ALBs found in region</option>') +
+          '</select></div>' +
+          '<div class="field"><label>ALB Listener (HTTPS :443 preferred)</label><select id="bg-listener" onchange="onBgListenerChange()"></select></div>' +
+          '<div class="field"><label>Rule Priority (auto non-conflicting)</label><input id="bg-priority" type="number" value="10" /></div>' +
+          '<div class="field"><label>Route 53 Hosted Zone</label><select id="bg-r53"><option value="">External DNS (Show CNAME target)</option>' + boot.route53Zones.map((z) => '<option value="' + esc(z.id) + '">' + esc(z.name) + '</option>').join('') + '</select></div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card"><h3>2. Dedicated ECR & Blue/Green Target Groups</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>ECR Mode</label><select id="bg-ecr-mode"><option value="new">Create New Dedicated ECR Repo</option>' + boot.ecrRepositories.map((r) => '<option value="reuse:' + esc(r.name) + '">Reuse: ' + esc(r.name) + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>ECR Repository Name</label><input id="bg-ecr-name" /></div>' +
+          '<div class="field"><label>Tag Mutability</label><select id="bg-ecr-mut"><option value="IMMUTABLE">IMMUTABLE</option><option value="MUTABLE">MUTABLE</option></select></div>' +
+          '<div class="field"><label>Health Check Path (vars.HEALTH_PATH)</label><input id="bg-health" value="/health" /></div>' +
+          '<div class="field"><label>BLUE_PORT</label><input id="bg-blue-port" type="number" value="5001" /></div>' +
+          '<div class="field"><label>GREEN_PORT</label><input id="bg-green-port" type="number" value="5002" /></div>' +
+          '<div class="field"><label>CONTAINER_PORT</label><input id="bg-container-port" type="number" value="80" /></div>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="grid-2">' +
+      '<div class="card"><h3>3. Dedicated EC2 Instance (Docker + SSM) & Security Group</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>EC2 Target</label><select id="bg-ec2-existing"><option value="">Launch New Dedicated EC2 (Docker+SSM)</option>' + boot.ec2Instances.map((i) => '<option value="' + esc(i.instanceId) + '">Reuse: ' + esc(i.instanceId + ' (' + i.name + ', ' + i.state + ')') + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>OS Family</label><select id="bg-os" onchange="onBgOsChange()"><option value="amazon-linux-2023">Amazon Linux 2023</option><option value="ubuntu">Ubuntu LTS</option></select></div>' +
+          '<div class="field"><label>AMI ID</label><select id="bg-ami"></select></div>' +
+          '<div class="field"><label>Instance Type</label><select id="bg-itype">' + instanceTypes.map((t) => '<option value="' + t + '"' + (t === 't3.small' ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>VPC Subnet (filtered by ALB VPC)</label><select id="bg-subnet"></select></div>' +
+          '<div class="field"><label>Key Pair (optional; SSM enabled)</label><select id="bg-key"><option value="">None (SSM Only)</option>' + boot.keyPairs.map((k) => '<option value="' + esc(k.name) + '">' + esc(k.name) + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>Security Group</label><select id="bg-sg"><option value="">Create Isolated SG (Ports 5001/5002 from ALB SG only)</option>' + boot.securityGroups.map((g) => '<option value="' + esc(g.groupId) + '">Reuse: ' + esc(g.groupId + ' (' + g.groupName + ')') + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>EC2 IAM Instance Profile</label><select id="bg-iam-prof"><option value="">Create SSM + ECR Pull Role</option>' + boot.instanceProfiles.map((p) => '<option value="' + esc(p.name) + '">Reuse: ' + esc(p.name) + '</option>').join('') + '</select></div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card"><h3>4. GitHub Repository, OIDC Role & Branch Merge</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>GitHub Repo URL or owner/repo</label><input id="bg-gh-repo" /></div>' +
+          '<div class="field"><label>GitHub Auth Method</label><select id="bg-gh-mode"><option value="gh"' + (boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use local gh CLI (when authenticated)</option><option value="pat"' + (!boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use GitHub PAT (in-memory only)</option></select></div>' +
+          '<div class="field"><label>GitHub Token / PAT (optional if gh logged in)</label><input id="bg-gh-token" type="password" placeholder="ghp_... (never saved)" /></div>' +
+          '<div class="field"><label>AWS_ROLE_ARN (GitHub OIDC)</label><select id="bg-oidc-role"><option value="">Create Scoped GitHub OIDC Role</option>' + boot.iamRoles.map((r) => '<option value="' + esc(r.arn) + '">Reuse: ' + esc(r.name) + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>Source Branch (to merge)</label><select id="bg-src-branch"><option value="setup">setup</option><option value="main">main</option></select></div>' +
+          '<div class="field"><label>Target Branch (triggers deploy.yml)</label><select id="bg-tgt-branch"><option value="main">main</option><option value="setup">setup</option></select></div>' +
+        '</div>' +
+        '<div class="row-actions">' +
+          '<button onclick="loadBgBranches()">Fetch GitHub Branches</button>' +
+          '<button onclick="saveBgTemplateUi()">Save Reusable Template</button>' +
+          '<button class="primary" onclick="provisionBgAwsUi()">Step 1: Provision AWS Resources</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="card"><h3>5. GitHub Secrets & Variables Preview (Matches deploy.yml)</h3>' +
+      '<div class="form-grid">' +
+        '<div class="field"><label>AWS_ROLE_ARN</label><input id="sec-role" /></div>' +
+        '<div class="field"><label>AWS_REGION</label><input id="sec-region" value="' + esc(boot.session.region) + '" /></div>' +
+        '<div class="field"><label>AWS_ACCOUNT_ID</label><input id="sec-acct" value="' + esc(boot.session.accountId) + '" /></div>' +
+        '<div class="field"><label>ECR_REPOSITORY</label><input id="sec-ecr" /></div>' +
+        '<div class="field"><label>EC2_INSTANCE_ID</label><input id="sec-ec2" /></div>' +
+        '<div class="field"><label>BLUE_TG_ARN</label><input id="sec-btg" /></div>' +
+        '<div class="field"><label>GREEN_TG_ARN</label><input id="sec-gtg" /></div>' +
+        '<div class="field"><label>LISTENER_RULE_ARN</label><input id="sec-rule" /></div>' +
+      '</div>' +
+      '<div class="row-actions">' +
+        '<button class="primary" onclick="pushGitHubSecretsUi(false)">Step 2: Push Secrets & Variables to GitHub</button>' +
+        '<button class="warn" onclick="pushGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars & Merge Branch</button>' +
+        '<button onclick="mergeGitHubBranchOnlyUi()">Step 3 Only: Merge Branch</button>' +
+      '</div>' +
+    '</div>' +
+    '<div id="bg-out"></div>';
+
+  onBgOsChange();
+  onBgAlbChange();
+  applyBgPreset();
+}
+
+function applyBgPreset() {
+  const id = document.getElementById('bg-preset').value;
+  const preset = (window._bgPresets || []).find((p) => p.id === id);
+  if (!preset) return;
+  const d = preset.data;
+  document.getElementById('bg-app').value = d.appName || '';
+  document.getElementById('bg-domain').value = d.domainName || '';
+  document.getElementById('bg-ecr-name').value = (d.ecr && d.ecr.repositoryName) || d.appName || '';
+  document.getElementById('sec-ecr').value = (d.ecr && d.ecr.repositoryName) || d.appName || '';
+  document.getElementById('bg-gh-repo').value = d.githubRepo || (d.github && d.github.repoUrlOrSlug) || '';
+  if (d.blueGreen) {
+    document.getElementById('bg-blue-port').value = d.blueGreen.bluePort || 5001;
+    document.getElementById('bg-green-port').value = d.blueGreen.greenPort || 5002;
+    document.getElementById('bg-container-port').value = d.blueGreen.containerPort || 80;
+    document.getElementById('bg-health').value = d.blueGreen.healthCheckPath || '/health';
+  }
+  const albs = window._bgBoot?.albs || [];
+  const preferred = albs.find((a) => a.name === (d.preferredAlbName || 'shared-app-lb'));
+  if (preferred) {
+    document.getElementById('bg-alb').value = preferred.arn;
+    onBgAlbChange();
+  }
+  const domain = d.domainName || '';
+  const r53Sel = document.getElementById('bg-r53');
+  for (const opt of r53Sel.options) {
+    const zName = opt.textContent.replace(/\.$/, '');
+    if (zName && (domain === zName || domain.endsWith('.' + zName))) {
+      r53Sel.value = opt.value;
+      break;
+    }
+  }
+}
+
+function onBgOsChange() {
+  const os = document.getElementById('bg-os').value;
+  const amis = (window._bgBoot?.amis?.[os]) || [];
+  const sel = document.getElementById('bg-ami');
+  sel.innerHTML = amis.length
+    ? amis.map((a) => '<option value="' + esc(a.imageId) + '">' + esc(a.imageId + ' — ' + a.name) + '</option>').join('')
+    : '<option value="">No AMI discovered</option>';
+}
+
+function onBgAlbChange() {
+  const albArn = document.getElementById('bg-alb').value;
+  const alb = (window._bgBoot?.albs || []).find((a) => a.arn === albArn);
+  const lSel = document.getElementById('bg-listener');
+  const sSel = document.getElementById('bg-subnet');
+  if (!alb) {
+    lSel.innerHTML = '<option value="">Select ALB</option>';
+    sSel.innerHTML = '';
+    return;
+  }
+  const sortedListeners = [...alb.listeners].sort((a, b) => (b.port === 443 ? 1 : 0) - (a.port === 443 ? 1 : 0));
+  lSel.innerHTML = sortedListeners.map((l) => '<option value="' + esc(l.arn) + '">' + esc(l.protocol + ':' + l.port + ' (hosts: ' + (l.existingHosts.join(', ') || 'none') + ')') + '</option>').join('');
+  onBgListenerChange();
+
+  const vpcSubnets = (window._bgBoot?.subnets || []).filter((s) => s.vpcId === alb.vpcId);
+  sSel.innerHTML = vpcSubnets.map((s) => '<option value="' + esc(s.subnetId) + '">' + esc(s.subnetId + ' (' + (s.name || s.tier) + ' | ' + s.availabilityZone + ' | ' + s.tier + ')') + '</option>').join('');
+}
+
+function onBgListenerChange() {
+  const albArn = document.getElementById('bg-alb').value;
+  const listenerArn = document.getElementById('bg-listener').value;
+  const alb = (window._bgBoot?.albs || []).find((a) => a.arn === albArn);
+  const l = alb?.listeners?.find((x) => x.arn === listenerArn);
+  if (l?.suggestedNextPriority) {
+    document.getElementById('bg-priority').value = l.suggestedNextPriority;
+  }
+}
+
+async function loadBgBranches() {
+  try {
+    const repoUrlOrSlug = document.getElementById('bg-gh-repo').value;
+    const token = document.getElementById('bg-gh-token').value;
+    const preferGhCli = document.getElementById('bg-gh-mode').value === 'gh';
+    const res = await api('/api/github/branches', {
+      method: 'POST',
+      body: JSON.stringify({ repoUrlOrSlug, token: token || undefined, preferGhCli }),
+    });
+    const opts = res.branches.map((b) => '<option value="' + esc(b) + '">' + esc(b) + '</option>').join('');
+    document.getElementById('bg-src-branch').innerHTML = opts;
+    document.getElementById('bg-tgt-branch').innerHTML = opts;
+    if (res.branches.includes('setup')) document.getElementById('bg-src-branch').value = 'setup';
+    if (res.branches.includes('main')) document.getElementById('bg-tgt-branch').value = 'main';
+    toast('Loaded ' + res.branches.length + ' branch(es) from ' + res.owner + '/' + res.repo, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function saveBgTemplateUi() {
+  try {
+    const appName = document.getElementById('bg-app').value.trim();
+    await api('/api/bluegreen/templates', {
+      method: 'POST',
+      body: JSON.stringify({
+        templateName: appName,
+        template: {
+          templateId: appName,
+          appName,
+          environment: document.getElementById('bg-env').value,
+          region: state.overview.session.region,
+          domainName: document.getElementById('bg-domain').value.trim(),
+          ecr: { repositoryName: document.getElementById('bg-ecr-name').value.trim() },
+          blueGreen: {
+            bluePort: Number(document.getElementById('bg-blue-port').value),
+            greenPort: Number(document.getElementById('bg-green-port').value),
+            containerPort: Number(document.getElementById('bg-container-port').value),
+            healthCheckPath: document.getElementById('bg-health').value.trim(),
+          },
+          github: {
+            repoUrlOrSlug: document.getElementById('bg-gh-repo').value.trim(),
+            sourceBranch: document.getElementById('bg-src-branch').value,
+            targetBranch: document.getElementById('bg-tgt-branch').value,
+          },
+        },
+      }),
+    });
+    toast('Saved reusable template "' + appName + '.bluegreen.yaml"', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function provisionBgAwsUi() {
+  try {
+    const ecrMode = document.getElementById('bg-ecr-mode').value;
+    const useExistingEcr = ecrMode.startsWith('reuse:');
+    const repoName = useExistingEcr ? ecrMode.slice(6) : document.getElementById('bg-ecr-name').value.trim();
+    const roleChoice = document.getElementById('bg-oidc-role').value;
+
+    const payload = {
+      templateId: document.getElementById('bg-preset').value,
+      appName: document.getElementById('bg-app').value.trim(),
+      environment: document.getElementById('bg-env').value,
+      region: state.overview.session.region,
+      domainName: document.getElementById('bg-domain').value.trim(),
+      albArn: document.getElementById('bg-alb').value,
+      listenerArn: document.getElementById('bg-listener').value,
+      listenerRulePriority: Number(document.getElementById('bg-priority').value),
+      route53HostedZoneId: document.getElementById('bg-r53').value || undefined,
+      ec2: {
+        existingInstanceId: document.getElementById('bg-ec2-existing').value || undefined,
+        osFamily: document.getElementById('bg-os').value,
+        amiId: document.getElementById('bg-ami').value,
+        instanceType: document.getElementById('bg-itype').value,
+        subnetId: document.getElementById('bg-subnet').value,
+        keyName: document.getElementById('bg-key').value || undefined,
+        associatePublicIp: false,
+        rootVolumeSizeGb: 30,
+        existingSecurityGroupId: document.getElementById('bg-sg').value || undefined,
+        existingInstanceProfileNameOrArn: document.getElementById('bg-iam-prof').value || undefined,
+      },
+      ecr: {
+        repositoryName: repoName,
+        useExisting: useExistingEcr,
+        imageTagMutability: document.getElementById('bg-ecr-mut').value,
+      },
+      blueGreen: {
+        bluePort: Number(document.getElementById('bg-blue-port').value),
+        greenPort: Number(document.getElementById('bg-green-port').value),
+        containerPort: Number(document.getElementById('bg-container-port').value),
+        healthCheckPath: document.getElementById('bg-health').value.trim(),
+      },
+      github: {
+        repoUrlOrSlug: document.getElementById('bg-gh-repo').value.trim(),
+        sourceBranch: document.getElementById('bg-src-branch').value,
+        targetBranch: document.getElementById('bg-tgt-branch').value,
+        existingAwsRoleArn: roleChoice || undefined,
+        createOidcRole: !roleChoice,
+      },
+    };
+
+    toast('Provisioning isolated AWS resources (EC2 launch waits until running)...', 'info');
+    const res = await api('/api/bluegreen/provision', { method: 'POST', body: JSON.stringify(payload) });
+    const r = res.result;
+    document.getElementById('sec-role').value = r.githubSecrets.AWS_ROLE_ARN;
+    document.getElementById('sec-region').value = r.githubSecrets.AWS_REGION;
+    document.getElementById('sec-acct').value = r.githubSecrets.AWS_ACCOUNT_ID;
+    document.getElementById('sec-ecr').value = r.githubSecrets.ECR_REPOSITORY;
+    document.getElementById('sec-ec2').value = r.githubSecrets.EC2_INSTANCE_ID;
+    document.getElementById('sec-btg').value = r.githubSecrets.BLUE_TG_ARN;
+    document.getElementById('sec-gtg').value = r.githubSecrets.GREEN_TG_ARN;
+    document.getElementById('sec-rule').value = r.githubSecrets.LISTENER_RULE_ARN;
+
+    document.getElementById('bg-out').innerHTML =
+      '<div class="card"><h3>Provisioned AWS Resources (' + esc(r.appName) + ')</h3><p class="muted">' + esc(r.dnsStatus) + '</p><pre class="codebox">' + esc(JSON.stringify(r, null, 2)) + '</pre></div>';
+    toast('AWS infrastructure provisioned! Review secrets below and click Step 2.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function pushGitHubSecretsUi(alsoMerge) {
+  try {
+    const repoUrlOrSlug = document.getElementById('bg-gh-repo').value.trim();
+    const token = document.getElementById('bg-gh-token').value;
+    const preferGhCli = document.getElementById('bg-gh-mode').value === 'gh';
+    const src = document.getElementById('bg-src-branch').value;
+    const tgt = document.getElementById('bg-tgt-branch').value;
+    if (alsoMerge && !confirm('Push secrets/variables AND merge "' + src + '" -> "' + tgt + '" on ' + repoUrlOrSlug + '?')) {
+      return;
+    }
+
+    const res = await api('/api/github/configure', {
+      method: 'POST',
+      body: JSON.stringify({
+        repoUrlOrSlug,
+        token: token || undefined,
+        preferGhCli,
+        secrets: {
+          AWS_ROLE_ARN: document.getElementById('sec-role').value.trim(),
+          AWS_REGION: document.getElementById('sec-region').value.trim(),
+          AWS_ACCOUNT_ID: document.getElementById('sec-acct').value.trim(),
+          ECR_REPOSITORY: document.getElementById('sec-ecr').value.trim(),
+          EC2_INSTANCE_ID: document.getElementById('sec-ec2').value.trim(),
+          BLUE_TG_ARN: document.getElementById('sec-btg').value.trim(),
+          GREEN_TG_ARN: document.getElementById('sec-gtg').value.trim(),
+          LISTENER_RULE_ARN: document.getElementById('sec-rule').value.trim(),
+        },
+        variables: {
+          APP_NAME: document.getElementById('bg-app').value.trim(),
+          BLUE_PORT: document.getElementById('bg-blue-port').value.trim(),
+          GREEN_PORT: document.getElementById('bg-green-port').value.trim(),
+          CONTAINER_PORT: document.getElementById('bg-container-port').value.trim(),
+          HEALTH_PATH: document.getElementById('bg-health').value.trim(),
+        },
+        mergeBranch: alsoMerge ? { base: tgt, head: src } : undefined,
+      }),
+    });
+
+    document.getElementById('bg-out').innerHTML = '<div class="card"><h3>GitHub Configuration Result (' + esc(res.secretsRes.method) + ')</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
+    toast('GitHub secrets & variables updated via ' + res.secretsRes.method + (res.mergeRes ? ' + merged!' : '!'), 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function mergeGitHubBranchOnlyUi() {
+  const repoUrlOrSlug = document.getElementById('bg-gh-repo').value.trim();
+  const src = document.getElementById('bg-src-branch').value;
+  const tgt = document.getElementById('bg-tgt-branch').value;
+  if (!confirm('Merge branch "' + src + '" into "' + tgt + '" on ' + repoUrlOrSlug + '?')) return;
+  try {
+    const res = await api('/api/github/merge', {
+      method: 'POST',
+      body: JSON.stringify({
+        repoUrlOrSlug,
+        token: document.getElementById('bg-gh-token').value || undefined,
+        preferGhCli: document.getElementById('bg-gh-mode').value === 'gh',
+        base: tgt,
+        head: src,
+      }),
+    });
+    toast(res.message, 'success');
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 async function viewDeployAndBlueprints(main) {

@@ -13,6 +13,7 @@ import { awsRegionSchema } from '../utils/validation.js';
 import { ApiContext, ApiResponse, jsonResponse } from './api-helpers.js';
 import { handleServiceApiRoute } from './service-routes.js';
 import { handleOrchestrationApiRoute } from './orchestration-routes.js';
+import { handleBlueGreenAndGitHubRoutes } from './bluegreen-github-routes.js';
 import { classifyAwsError } from '../utils/errors.js';
 
 export interface DashboardServerHandle {
@@ -131,6 +132,10 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
       // Blueprints, CloudFormation Orchestration, Discovery, Reconcile & Safe Deletion
       const orchRes = await handleOrchestrationApiRoute(ctx, method, url, bodyText);
       if (orchRes) return orchRes;
+
+      // DotNet Blue/Green EC2 + ECR + Shared ALB + GitHub Secrets/Merge Template Engine
+      const bgRes = await handleBlueGreenAndGitHubRoutes(ctx, method, url, bodyText);
+      if (bgRes) return bgRes;
 
       return { statusCode: 404, contentType: 'text/plain; charset=utf-8', body: 'Not Found' };
     } catch (err) {
