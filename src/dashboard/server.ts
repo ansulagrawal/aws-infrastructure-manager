@@ -2,10 +2,18 @@ import { createServer, IncomingMessage, ServerResponse } from 'node:http';
 import { AwsSession } from '../core/aws-session.js';
 import { AwsClientFactory } from '../aws/clients/client-factory.js';
 import { ConfigManager } from '../config/config-manager.js';
+import { BlueprintManager } from '../config/blueprint-manager.js';
+import { AppLogger } from '../core/logger.js';
 import { collectLiveInfrastructureOverview } from '../aws/discovery/live-overview.js';
 import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
 import { renderDashboardHtml } from './ui.js';
+import { renderDashboardStyles } from './ui-styles.js';
+import { renderDashboardClientScript } from './ui-app.js';
 import { awsRegionSchema } from '../utils/validation.js';
+import { ApiContext, ApiResponse, jsonResponse } from './api-helpers.js';
+import { handleServiceApiRoute } from './service-routes.js';
+import { handleOrchestrationApiRoute } from './orchestration-routes.js';
+import { classifyAwsError } from '../utils/errors.js';
 
 export interface DashboardServerHandle {
   url: string;
@@ -17,12 +25,8 @@ export interface DashboardHandlerDeps {
   session: AwsSession;
   clients: AwsClientFactory;
   configManager: ConfigManager;
-}
-
-export interface DashboardRouteResult {
-  statusCode: number;
-  contentType: string;
-  body: string;
+  blueprintManager?: BlueprintManager;
+  logger?: AppLogger;
 }
 
 async function readBodyText(req: IncomingMessage): Promise<string> {
@@ -35,98 +39,101 @@ async function readBodyText(req: IncomingMessage): Promise<string> {
 
 export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
   const html = renderDashboardHtml();
+  const css = renderDashboardStyles();
+  const appJs = renderDashboardClientScript();
+
+  const ctx: ApiContext = {
+    session: deps.session,
+    clients: deps.clients,
+    configManager: deps.configManager,
+    blueprintManager: deps.blueprintManager ?? new BlueprintManager(deps.configManager),
+    logger: deps.logger ?? new AppLogger(deps.configManager, 'info'),
+  };
 
   return async function handleDashboardRequest(
     method: string,
     rawUrl: string,
     bodyText = '',
-  ): Promise<DashboardRouteResult> {
+  ): Promise<ApiResponse> {
     const url = new URL(rawUrl, 'http://127.0.0.1');
 
     try {
+      // Static Frontend Assets
       if (method === 'GET' && url.pathname === '/') {
-        return {
-          statusCode: 200,
-          contentType: 'text/html; charset=utf-8',
-          body: html,
-        };
+        return { statusCode: 200, contentType: 'text/html; charset=utf-8', body: html };
+      }
+      if (method === 'GET' && url.pathname === '/assets/styles.css') {
+        return { statusCode: 200, contentType: 'text/css; charset=utf-8', body: css };
+      }
+      if (method === 'GET' && url.pathname === '/assets/app.js') {
+        return { statusCode: 200, contentType: 'application/javascript; charset=utf-8', body: appJs };
       }
 
+      // Core Session & Overview
       if (method === 'GET' && url.pathname === '/api/health') {
-        const state = deps.session.requireActive();
-        return {
-          statusCode: 200,
-          contentType: 'application/json; charset=utf-8',
-          body: JSON.stringify({
-            ok: true,
-            accountId: state.accountId,
-            region: state.region,
-          }),
-        };
+        const state = ctx.session.requireActive();
+        return jsonResponse(200, { ok: true, accountId: state.accountId, region: state.region });
       }
 
       if (method === 'GET' && url.pathname === '/api/regions') {
-        const state = deps.session.requireActive();
-        const regions = await deps.session.regionManager
+        const state = ctx.session.requireActive();
+        const regions = await ctx.session.regionManager
           .listAvailableRegions(state.credentials)
           .catch(() => COMMON_AWS_REGIONS);
-        return {
-          statusCode: 200,
-          contentType: 'application/json; charset=utf-8',
-          body: JSON.stringify({ regions }),
-        };
+        return jsonResponse(200, { regions });
       }
 
       if (method === 'POST' && url.pathname === '/api/region') {
         try {
           const parsedBody = bodyText ? (JSON.parse(bodyText) as { region?: string }) : {};
           const parsed = awsRegionSchema.parse(parsedBody?.region ?? '');
-          const next = deps.session.setRegion(parsed);
-          return {
-            statusCode: 200,
-            contentType: 'application/json; charset=utf-8',
-            body: JSON.stringify({ ok: true, region: next.region }),
-          };
+          const next = ctx.session.setRegion(parsed);
+          return jsonResponse(200, { ok: true, region: next.region });
         } catch (err) {
-          return {
-            statusCode: 400,
-            contentType: 'application/json; charset=utf-8',
-            body: JSON.stringify({
-              ok: false,
-              error: err instanceof Error ? err.message : 'Invalid region',
-            }),
-          };
+          return jsonResponse(400, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Invalid region',
+          });
         }
       }
 
       if (method === 'GET' && url.pathname === '/api/overview') {
-        const state = deps.session.requireActive();
+        const state = ctx.session.requireActive();
         const overview = await collectLiveInfrastructureOverview({
           sessionState: state,
-          clients: deps.clients,
-          configManager: deps.configManager,
+          clients: ctx.clients,
+          configManager: ctx.configManager,
         });
-        return {
-          statusCode: 200,
-          contentType: 'application/json; charset=utf-8',
-          body: JSON.stringify(overview),
-        };
+        return jsonResponse(200, overview);
       }
 
-      return {
-        statusCode: 404,
-        contentType: 'text/plain; charset=utf-8',
-        body: 'Not Found',
-      };
+      // Full Service CRUD & Lifecycle Routes
+      const svcRes = await handleServiceApiRoute(ctx, method, url, bodyText);
+      if (svcRes) return svcRes;
+
+      // Blueprints, CloudFormation Orchestration, Discovery, Reconcile & Safe Deletion
+      const orchRes = await handleOrchestrationApiRoute(ctx, method, url, bodyText);
+      if (orchRes) return orchRes;
+
+      return { statusCode: 404, contentType: 'text/plain; charset=utf-8', body: 'Not Found' };
     } catch (err) {
-      return {
-        statusCode: 500,
-        contentType: 'application/json; charset=utf-8',
-        body: JSON.stringify({
-          ok: false,
-          error: err instanceof Error ? err.message : 'Internal dashboard error',
-        }),
-      };
+      const classified = classifyAwsError(err);
+      const status =
+        classified.code === 'VALIDATION_ERROR' || classified.code === 'DEPENDENCY_ERROR'
+          ? 400
+          : classified.code === 'SAFETY_VIOLATION' || classified.code === 'AWS_PERMISSION_ERROR'
+            ? 403
+            : classified.code === 'AWS_NOT_FOUND'
+              ? 404
+              : classified.code === 'AWS_CONFLICT'
+                ? 409
+                : 500;
+      return jsonResponse(status, {
+        ok: false,
+        code: classified.code,
+        error: classified.message,
+        remediation: classified.remediation,
+      });
     }
   };
 }
@@ -137,7 +144,9 @@ export async function startDashboardServer(
   const route = createDashboardRouteHandler(options);
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    const bodyText = req.method === 'POST' ? await readBodyText(req) : '';
+    const bodyText = ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method ?? '')
+      ? await readBodyText(req)
+      : '';
     const result = await route(req.method ?? 'GET', req.url ?? '/', bodyText);
     res.writeHead(result.statusCode, { 'Content-Type': result.contentType });
     res.end(result.body);
