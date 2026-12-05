@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
 import { BlueprintManager } from '../../src/config/blueprint-manager.js';
 import { ConfigManager } from '../../src/config/config-manager.js';
-import type { AwsSession } from '../../src/core/aws-session.js';
+import { AwsSession } from '../../src/core/aws-session.js';
 import { AppLogger } from '../../src/core/logger.js';
 import { createDashboardRouteHandler } from '../../src/dashboard/server.js';
 import { renderDashboardHtml } from '../../src/dashboard/ui.js';
@@ -338,5 +338,39 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
     expect(js).toContain('reconfigureBgUi');
     expect(js).toContain('updateRfDistributionUi');
     expect(js).toContain('saveAllSettingsUi');
+    expect(js).toContain('connectProfileFromOverview');
+  });
+
+  it('serves overview, regions, profiles, and settings cleanly before AWS login (deferred browser auth)', async () => {
+    const unauthSession = new AwsSession();
+    unauthSession.regionManager.setRegion('ap-south-1');
+    const handler = createDashboardRouteHandler({
+      session: unauthSession,
+      clients: new AwsClientFactory(unauthSession, {}),
+      configManager: cfg,
+      blueprintManager: new BlueprintManager(cfg),
+      logger: new AppLogger(cfg, 'info', { consoleLogging: false }),
+    });
+
+    const healthRes = await handler('GET', '/api/health', '');
+    expect(healthRes.statusCode).toBe(200);
+    expect(JSON.parse(healthRes.body)).toMatchObject({
+      ok: true,
+      authenticated: false,
+      region: 'ap-south-1',
+    });
+
+    const overviewRes = await handler('GET', '/api/overview', '');
+    expect(overviewRes.statusCode).toBe(200);
+    const ov = JSON.parse(overviewRes.body) as {
+      authenticated: boolean;
+      session: { accountId: string };
+    };
+    expect(ov.authenticated).toBe(false);
+    expect(ov.session.accountId).toBe('NOT_CONNECTED');
+
+    const regRes = await handler('GET', '/api/regions', '');
+    expect(regRes.statusCode).toBe(200);
+    expect(Array.isArray(JSON.parse(regRes.body).regions)).toBe(true);
   });
 });
