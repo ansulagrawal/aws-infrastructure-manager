@@ -1,0 +1,651 @@
+import { randomUUID } from 'node:crypto';
+import {
+  IAMClient,
+  ListOpenIDConnectProvidersCommand,
+  CreateOpenIDConnectProviderCommand,
+  CreateRoleCommand,
+  PutRolePolicyCommand,
+  GetRoleCommand,
+} from '@aws-sdk/client-iam';
+import { AwsClientFactory } from '../../aws/clients/client-factory.js';
+import { ConfigManager } from '../../config/config-manager.js';
+import { EcrManager } from '../../resources/ecr/ecr-manager.js';
+import { Ec2Manager, OsFamily } from '../../resources/ec2/ec2-manager.js';
+import { SecurityGroupManager } from '../../networking/security-group-manager.js';
+import { AlbManager, suggestNextAvailablePriority } from '../../resources/alb/alb-manager.js';
+import { TargetGroupManager } from '../../resources/target-groups/target-group-manager.js';
+import { Route53Manager, isZoneAuthoritativeForDomain } from '../../resources/route53/route53-manager.js';
+import { IamManager } from '../../resources/iam/iam-manager.js';
+import { APPROVED_EC2_MANAGED_POLICIES } from '../../permissions/permission-presets.js';
+import { parseGitHubRepoInput } from '../../integrations/github-client.js';
+import { ValidationError, classifyAwsError } from '../../utils/errors.js';
+
+export interface BlueGreenEc2TemplateConfig {
+  templateId: string;
+  appName: string;
+  environment: 'production' | 'staging' | 'development' | 'sandbox';
+  region: string;
+  accountId: string;
+  domainName: string;
+  /** Shared ALB ARN (e.g. shared-app-lb) */
+  albArn: string;
+  /** Listener ARN on the shared ALB (typically HTTPS :443) */
+  listenerArn: string;
+  listenerRulePriority?: number;
+  /** Optional Route 53 Hosted Zone ID; if omitted, outputs external DNS instructions */
+  route53HostedZoneId?: string;
+  /** EC2 configuration */
+  ec2: {
+    existingInstanceId?: string;
+    osFamily: OsFamily;
+    amiId: string;
+    instanceType: string;
+    subnetId: string;
+    keyName?: string;
+    associatePublicIp: boolean;
+    rootVolumeSizeGb: number;
+    existingSecurityGroupId?: string;
+    existingInstanceProfileNameOrArn?: string;
+  };
+  /** ECR configuration */
+  ecr: {
+    repositoryName: string;
+    useExisting: boolean;
+    imageTagMutability: 'MUTABLE' | 'IMMUTABLE';
+  };
+  /** Blue/Green Target Group & Container Ports matching deploy.yml */
+  blueGreen: {
+    bluePort: number;
+    greenPort: number;
+    containerPort: number;
+    healthCheckPath: string;
+    existingBlueTgArn?: string;
+    existingGreenTgArn?: string;
+  };
+  /** GitHub Repository & OIDC Role */
+  github: {
+    repoUrlOrSlug: string;
+    sourceBranch: string;
+    targetBranch: string;
+    existingAwsRoleArn?: string;
+    createOidcRole: boolean;
+  };
+}
+
+export interface ProvisionedBlueGreenResult {
+  appName: string;
+  domainName: string;
+  region: string;
+  accountId: string;
+  ecrRepositoryName: string;
+  ecrRepositoryUri: string;
+  ec2InstanceId: string;
+  securityGroupId: string;
+  ec2IamProfile: string;
+  blueTargetGroupArn: string;
+  greenTargetGroupArn: string;
+  listenerRuleArn: string;
+  listenerRulePriority: number;
+  awsRoleArn: string;
+  dnsStatus: string;
+  githubSecrets: {
+    AWS_ROLE_ARN: string;
+    AWS_REGION: string;
+    AWS_ACCOUNT_ID: string;
+    ECR_REPOSITORY: string;
+    EC2_INSTANCE_ID: string;
+    BLUE_TG_ARN: string;
+    GREEN_TG_ARN: string;
+    LISTENER_RULE_ARN: string;
+  };
+  githubVariables: {
+    APP_NAME: string;
+    BLUE_PORT: string;
+    GREEN_PORT: string;
+    CONTAINER_PORT: string;
+    HEALTH_PATH: string;
+  };
+}
+
+export const BUILTIN_BLUEGREEN_PRESETS: Array<{
+  id: string;
+  label: string;
+  description: string;
+  defaults: Partial<BlueGreenEc2TemplateConfig> & {
+    appName: string;
+    domainName: string;
+    githubRepo: string;
+    preferredAlbName: string;
+  };
+}> = [
+  {
+    id: 'acme-crm-api',
+    label: 'Acme CRM Backend (acme-crm-api)',
+    description: 'DotNet Blue/Green EC2 + ECR + shared shared-app-lb -> crm.api.example.com',
+    defaults: {
+      appName: 'acme-crm-api',
+      domainName: 'crm.api.example.com',
+      githubRepo: 'https://github.com/acme-corp/acme-crm-api/tree/setup',
+      preferredAlbName: 'shared-app-lb',
+      environment: 'production',
+      region: 'ap-south-1',
+      blueGreen: {
+        bluePort: 5001,
+        greenPort: 5002,
+        containerPort: 80,
+        healthCheckPath: '/health',
+      },
+    },
+  },
+  {
+    id: 'acme-core-api',
+    label: 'Acme Core Backend (acme-core-api)',
+    description: 'DotNet Blue/Green EC2 + ECR + shared shared-app-lb -> api.example.com',
+    defaults: {
+      appName: 'acme-core-api',
+      domainName: 'api.example.com',
+      githubRepo: 'https://github.com/acme-corp/acme-core-api',
+      preferredAlbName: 'shared-app-lb',
+      environment: 'production',
+      region: 'ap-south-1',
+      blueGreen: {
+        bluePort: 5001,
+        greenPort: 5002,
+        containerPort: 80,
+        healthCheckPath: '/health',
+      },
+    },
+  },
+  {
+    id: 'dotnet-bluegreen-generic',
+    label: 'Generic DotNet Blue/Green EC2 + ECR + ALB Template',
+    description: 'Reusable template matching backend/dotnet/.github/workflows/deploy.yml',
+    defaults: {
+      appName: 'my-dotnet-api',
+      domainName: 'api.example.com',
+      githubRepo: 'org/repo',
+      preferredAlbName: 'shared-app-lb',
+      environment: 'production',
+      region: 'ap-south-1',
+      blueGreen: {
+        bluePort: 5001,
+        greenPort: 5002,
+        containerPort: 80,
+        healthCheckPath: '/health',
+      },
+    },
+  },
+];
+
+export function buildDockerSsmBootstrapUserData(osFamily: OsFamily): string {
+  if (osFamily === 'ubuntu') {
+    return [
+      '#!/bin/bash',
+      'set -euo pipefail',
+      'export DEBIAN_FRONTEND=noninteractive',
+      'apt-get update -y',
+      'apt-get install -y docker.io curl jq unzip',
+      'systemctl enable --now docker',
+      'usermod -aG docker ubuntu || true',
+      'systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || systemctl enable --now amazon-ssm-agent || true',
+    ].join('\n');
+  }
+  // Amazon Linux 2023 default (SSM agent preinstalled, dnf install docker)
+  return [
+    '#!/bin/bash',
+    'set -euo pipefail',
+    'dnf update -y',
+    'dnf install -y docker jq',
+    'systemctl enable --now docker',
+    'usermod -aG docker ec2-user || true',
+    'systemctl enable --now amazon-ssm-agent',
+  ].join('\n');
+}
+
+export async function ensureGitHubOidcProvider(iam: IAMClient): Promise<string> {
+  try {
+    const list = await iam.send(new ListOpenIDConnectProvidersCommand({}));
+    const existing = (list.OpenIDConnectProviderList ?? []).find((p) =>
+      p.Arn?.includes('token.actions.githubusercontent.com'),
+    );
+    if (existing?.Arn) return existing.Arn;
+
+    const created = await iam.send(
+      new CreateOpenIDConnectProviderCommand({
+        Url: 'https://token.actions.githubusercontent.com',
+        ClientIDList: ['sts.amazonaws.com'],
+        // Standard GitHub Actions OIDC root CA thumbprints
+        ThumbprintList: [
+          '6938fd4d98bab03faadb97b34396831e3780aea1',
+          '1c58a3a8518e8759bf075b76b750d4f2df264fcd',
+        ],
+      }),
+    );
+    if (!created.OpenIDConnectProviderArn) {
+      throw new Error('CreateOpenIDConnectProvider did not return an ARN.');
+    }
+    return created.OpenIDConnectProviderArn;
+  } catch (error) {
+    throw classifyAwsError(error, 'Ensure GitHub OIDC IAM Identity Provider');
+  }
+}
+
+export async function createLeastPrivilegeGitHubDeployRole(options: {
+  iam: IAMClient;
+  accountId: string;
+  region: string;
+  roleName: string;
+  owner: string;
+  repo: string;
+  ecrRepositoryName: string;
+  ec2InstanceId: string;
+  blueTgArn: string;
+  greenTgArn: string;
+  listenerRuleArn: string;
+}): Promise<string> {
+  const oidcArn = await ensureGitHubOidcProvider(options.iam);
+
+  try {
+    const existing = await options.iam.send(new GetRoleCommand({ RoleName: options.roleName })).catch(() => null);
+    let roleArn = existing?.Role?.Arn;
+
+    if (!roleArn) {
+      const trustPolicy = {
+        Version: '2012-10-17',
+        Statement: [
+          {
+            Effect: 'Allow',
+            Principal: { Federated: oidcArn },
+            Action: 'sts:AssumeRoleWithWebIdentity',
+            Condition: {
+              StringEquals: {
+                'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+              },
+              StringLike: {
+                'token.actions.githubusercontent.com:sub': `repo:${options.owner}/${options.repo}:*`,
+              },
+            },
+          },
+        ],
+      };
+
+      const created = await options.iam.send(
+        new CreateRoleCommand({
+          RoleName: options.roleName,
+          Description: `Least-privilege GitHub Actions Blue/Green deploy role for ${options.owner}/${options.repo}`,
+          AssumeRolePolicyDocument: JSON.stringify(trustPolicy),
+        }),
+      );
+      roleArn = created.Role?.Arn;
+    }
+
+    const deployPolicy = {
+      Version: '2012-10-17',
+      Statement: [
+        {
+          Sid: 'AwsInfraMgr_EcrAuth',
+          Effect: 'Allow',
+          Action: ['ecr:GetAuthorizationToken'],
+          Resource: '*',
+        },
+        {
+          Sid: 'AwsInfraMgr_EcrRepoPush',
+          Effect: 'Allow',
+          Action: [
+            'ecr:BatchCheckLayerAvailability',
+            'ecr:GetDownloadUrlForLayer',
+            'ecr:BatchGetImage',
+            'ecr:PutImage',
+            'ecr:InitiateLayerUpload',
+            'ecr:UploadLayerPart',
+            'ecr:CompleteLayerUpload',
+            'ecr:BatchDeleteImage',
+          ],
+          Resource: `arn:aws:ecr:${options.region}:${options.accountId}:repository/${options.ecrRepositoryName}`,
+        },
+        {
+          Sid: 'AwsInfraMgr_SsmDeployInstance',
+          Effect: 'Allow',
+          Action: ['ssm:SendCommand'],
+          Resource: [
+            `arn:aws:ec2:${options.region}:${options.accountId}:instance/${options.ec2InstanceId}`,
+            `arn:aws:ssm:${options.region}::document/AWS-RunShellScript`,
+          ],
+        },
+        {
+          Sid: 'AwsInfraMgr_SsmInvocationStatus',
+          Effect: 'Allow',
+          Action: ['ssm:GetCommandInvocation'],
+          Resource: '*',
+        },
+        {
+          Sid: 'AwsInfraMgr_AlbBlueGreen',
+          Effect: 'Allow',
+          Action: [
+            'elasticloadbalancing:DescribeRules',
+            'elasticloadbalancing:ModifyRule',
+            'elasticloadbalancing:RegisterTargets',
+            'elasticloadbalancing:DeregisterTargets',
+            'elasticloadbalancing:DescribeTargetHealth',
+          ],
+          Resource: '*',
+          Condition: {
+            StringEqualsIfExists: {
+              'aws:RequestedRegion': options.region,
+            },
+          },
+        },
+      ],
+    };
+
+    await options.iam.send(
+      new PutRolePolicyCommand({
+        RoleName: options.roleName,
+        PolicyName: 'AwsInfraMgr_BlueGreenGitHubDeploy',
+        PolicyDocument: JSON.stringify(deployPolicy),
+      }),
+    );
+
+    if (!roleArn) throw new Error('Failed to obtain GitHub deploy role ARN.');
+    return roleArn;
+  } catch (error) {
+    throw classifyAwsError(error, `Create/update GitHub OIDC role ${options.roleName}`);
+  }
+}
+
+export class BlueGreenEc2Orchestrator {
+  constructor(
+    private readonly clients: AwsClientFactory,
+    private readonly configManager: ConfigManager,
+  ) {}
+
+  public async provision(config: BlueGreenEc2TemplateConfig): Promise<ProvisionedBlueGreenResult> {
+    const region = config.region;
+    const albMgr = new AlbManager(this.clients.elbv2(region));
+    const tgMgr = new TargetGroupManager(this.clients.elbv2(region));
+    const ecrMgr = new EcrManager(this.clients.ecr(region));
+    const ec2Mgr = new Ec2Manager(this.clients.ec2(region));
+    const sgMgr = new SecurityGroupManager(this.clients.ec2(region));
+    const iamMgr = new IamManager(this.clients.iam());
+    const r53Mgr = new Route53Manager(this.clients.route53());
+
+    // 1. Inspect shared ALB (e.g. shared-app-lb)
+    const albInfo = await albMgr.inspectLoadBalancer(config.albArn);
+    const alb = albInfo.loadBalancer;
+    const vpcId = alb.VpcId;
+    if (!vpcId) {
+      throw new ValidationError(`Shared ALB ${config.albArn} does not report a VPC ID.`);
+    }
+    const albSgIds = alb.SecurityGroups ?? [];
+    if (albSgIds.length === 0) {
+      throw new ValidationError(`Shared ALB ${alb.LoadBalancerName} has no attached Security Groups.`);
+    }
+
+    const targetListener = albInfo.listeners.find((l) => l.ListenerArn === config.listenerArn);
+    if (!targetListener) {
+      throw new ValidationError(`Listener ${config.listenerArn} was not found on ALB ${alb.LoadBalancerName}.`);
+    }
+
+    // 2. ECR Repository (dedicated per server)
+    let ecrRepo = config.ecr.useExisting
+      ? await ecrMgr.getRepository(config.ecr.repositoryName)
+      : null;
+    if (!ecrRepo) {
+      ecrRepo = await ecrMgr.createRepository({
+        repositoryName: config.ecr.repositoryName,
+        scanOnPush: true,
+        imageTagMutability: config.ecr.imageTagMutability,
+        encryptionType: 'AES256',
+        keepLastTaggedCount: 30,
+        tags: { Application: config.appName, Environment: config.environment },
+      });
+    }
+
+    // 3. Isolated EC2 Security Group allowing Blue & Green ports ONLY from shared ALB SG(s)
+    const sgId =
+      config.ec2.existingSecurityGroupId ||
+      (await sgMgr.createSecurityGroup({
+        groupName: `${config.appName}-${config.environment}-ec2-sg`,
+        description: `Isolated Blue/Green ports (${config.blueGreen.bluePort}, ${config.blueGreen.greenPort}) from ${alb.LoadBalancerName}`,
+        vpcId,
+        ingressRules: albSgIds.flatMap((albSg) => [
+          {
+            protocol: 'tcp' as const,
+            fromPort: config.blueGreen.bluePort,
+            toPort: config.blueGreen.bluePort,
+            sourceSecurityGroupId: albSg,
+            description: `Blue slot from ${alb.LoadBalancerName}`,
+          },
+          {
+            protocol: 'tcp' as const,
+            fromPort: config.blueGreen.greenPort,
+            toPort: config.blueGreen.greenPort,
+            sourceSecurityGroupId: albSg,
+            description: `Green slot from ${alb.LoadBalancerName}`,
+          },
+        ]),
+        tags: { Application: config.appName, Environment: config.environment },
+      }));
+
+    // 4. EC2 IAM Instance Profile (SSM + ECR ReadOnly)
+    let ec2Profile = config.ec2.existingInstanceProfileNameOrArn;
+    if (!ec2Profile) {
+      const roleName = `${config.appName}-${config.environment}-ec2-role`.slice(0, 64);
+      const existingRole = await iamMgr.getRole(roleName);
+      if (existingRole?.Arn) {
+        ec2Profile = roleName;
+      } else {
+        const createdRole = await iamMgr.createServiceRole({
+          roleName,
+          servicePrincipal: 'ec2.amazonaws.com',
+          description: `SSM + ECR pull role for ${config.appName}`,
+          managedPolicyArns: [
+            APPROVED_EC2_MANAGED_POLICIES[0]!.arn, // AmazonSSMManagedInstanceCore
+            APPROVED_EC2_MANAGED_POLICIES[2]!.arn, // AmazonEC2ContainerRegistryReadOnly
+          ],
+          createInstanceProfile: true,
+          tags: { Application: config.appName, Environment: config.environment },
+        });
+        ec2Profile = createdRole.instanceProfileArn ?? roleName;
+      }
+    }
+
+    // 5. Dedicated EC2 Instance with Docker + SSM bootstrap
+    let ec2InstanceId = config.ec2.existingInstanceId;
+    if (!ec2InstanceId) {
+      const launched = await ec2Mgr.launchInstances({
+        name: `${config.appName}-${config.environment}`,
+        environment: config.environment,
+        amiId: config.ec2.amiId,
+        instanceType: config.ec2.instanceType,
+        keyName: config.ec2.keyName,
+        minCount: 1,
+        maxCount: 1,
+        subnetId: config.ec2.subnetId,
+        associatePublicIpAddress: config.ec2.associatePublicIp,
+        securityGroupIds: [sgId],
+        iamInstanceProfileArnOrName: ec2Profile,
+        rootVolume: {
+          deviceName: '/dev/xvda',
+          sizeGb: config.ec2.rootVolumeSizeGb,
+          volumeType: 'gp3',
+          encrypted: true,
+          deleteOnTermination: true,
+        },
+        detailedMonitoring: config.environment === 'production',
+        userData: buildDockerSsmBootstrapUserData(config.ec2.osFamily),
+        tags: { Application: config.appName, Domain: config.domainName },
+      });
+      ec2InstanceId = launched[0]?.InstanceId;
+      if (!ec2InstanceId) {
+        throw new Error('EC2 launch did not return an InstanceId.');
+      }
+    }
+
+    // 6. Dedicated Blue & Green Target Groups (instance targets)
+    const blueTgName = `${config.appName}-blue-tg`.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 32);
+    const greenTgName = `${config.appName}-green-tg`.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 32);
+
+    const blueTgArn =
+      config.blueGreen.existingBlueTgArn ||
+      (
+        await tgMgr.createTargetGroup({
+          name: blueTgName,
+          vpcId,
+          port: config.blueGreen.bluePort,
+          protocol: 'HTTP',
+          targetType: 'instance',
+          healthCheckPath: config.blueGreen.healthCheckPath,
+          tags: { Application: config.appName, Slot: 'blue' },
+        })
+      ).TargetGroupArn!;
+
+    const greenTgArn =
+      config.blueGreen.existingGreenTgArn ||
+      (
+        await tgMgr.createTargetGroup({
+          name: greenTgName,
+          vpcId,
+          port: config.blueGreen.greenPort,
+          protocol: 'HTTP',
+          targetType: 'instance',
+          healthCheckPath: config.blueGreen.healthCheckPath,
+          tags: { Application: config.appName, Slot: 'green' },
+        })
+      ).TargetGroupArn!;
+
+    // 7. Weighted Forward Listener Rule on shared ALB (Blue=100, Green=0 initially so deploy.yml slot detection works!)
+    const existingRules = albInfo.rulesByListener[config.listenerArn] ?? [];
+    const rulePriority =
+      config.listenerRulePriority ?? suggestNextAvailablePriority(existingRules, 10);
+
+    const rule = await albMgr.addWeightedForwardListenerRule({
+      listenerArn: config.listenerArn,
+      priority: rulePriority,
+      hostHeaders: [config.domainName],
+      blueTargetGroupArn: blueTgArn,
+      greenTargetGroupArn: greenTgArn,
+      blueWeight: 100,
+      greenWeight: 0,
+    });
+    const listenerRuleArn = rule.RuleArn!;
+
+    // 8. Optional Route 53 Alias A Record for domainName -> shared ALB
+    let dnsStatus = `External DNS: point ${config.domainName} CNAME/ALIAS -> ${alb.DNSName}`;
+    if (config.route53HostedZoneId && alb.DNSName && alb.CanonicalHostedZoneId) {
+      const zones = await r53Mgr.listHostedZones();
+      const zone = zones.find((z) => z.Id === config.route53HostedZoneId);
+      if (zone?.Name && isZoneAuthoritativeForDomain(zone.Name, config.domainName)) {
+        await r53Mgr.upsertAlbAliasRecord({
+          hostedZoneId: zone.Id!,
+          hostedZoneName: zone.Name,
+          domainName: config.domainName,
+          albDnsName: alb.DNSName,
+          albCanonicalHostedZoneId: alb.CanonicalHostedZoneId,
+        });
+        dnsStatus = `Route 53 Alias A mapped: ${config.domainName} -> ${alb.DNSName}`;
+      }
+    }
+
+    // 9. GitHub OIDC IAM Role (AWS_ROLE_ARN)
+    const parsedRepo = parseGitHubRepoInput(config.github.repoUrlOrSlug);
+    let awsRoleArn = config.github.existingAwsRoleArn ?? '';
+    if (config.github.createOidcRole || !awsRoleArn) {
+      const ghRoleName = `${config.appName}-${config.environment}-github-deploy-role`.slice(0, 64);
+      awsRoleArn = await createLeastPrivilegeGitHubDeployRole({
+        iam: this.clients.iam(),
+        accountId: config.accountId,
+        region,
+        roleName: ghRoleName,
+        owner: parsedRepo.owner,
+        repo: parsedRepo.repo,
+        ecrRepositoryName: ecrRepo.repositoryName ?? config.ecr.repositoryName,
+        ec2InstanceId,
+        blueTgArn,
+        greenTgArn,
+        listenerRuleArn,
+      });
+    }
+
+    // 10. Save Deployment Manifest & register shared ALB
+    const now = new Date().toISOString();
+    this.configManager.registerSharedResource({
+      resourceId: config.albArn,
+      arn: config.albArn,
+      type: 'alb',
+      name: alb.LoadBalancerName,
+      accountId: config.accountId,
+      region,
+      dependents: [`${config.environment}/${config.appName}`],
+      registeredAt: now,
+    });
+
+    this.configManager.saveDeployment({
+      version: '1.0',
+      deploymentId: randomUUID(),
+      applicationName: config.appName,
+      environment: config.environment,
+      accountId: config.accountId,
+      region,
+      orchestrationMode: 'direct-sdk',
+      status: 'deployed',
+      createdAt: now,
+      updatedAt: now,
+      resources: [
+        { id: ec2InstanceId, type: 'ec2', ownership: 'application-managed', shared: false, region },
+        { id: ecrRepo.repositoryName ?? config.ecr.repositoryName, arn: ecrRepo.repositoryArn, type: 'ecr', ownership: 'application-managed', shared: false, region },
+        { id: sgId, type: 'security-group', ownership: 'application-managed', shared: false, region },
+        { id: blueTgArn, type: 'target-group', name: blueTgName, ownership: 'application-managed', shared: false, region },
+        { id: greenTgArn, type: 'target-group', name: greenTgName, ownership: 'application-managed', shared: false, region },
+        { id: listenerRuleArn, type: 'listener-rule', ownership: 'application-managed', shared: false, region },
+        { id: config.albArn, type: 'alb', name: alb.LoadBalancerName, ownership: 'reused-external', shared: true, region },
+      ],
+      endpoints: {
+        albDnsName: alb.DNSName,
+        domainUrl: `https://${config.domainName}`,
+        ecrRepositoryUri: ecrRepo.repositoryUri,
+      },
+      tags: {
+        Application: config.appName,
+        Environment: config.environment,
+        Template: config.templateId,
+      },
+    });
+
+    const ecrRepoName = ecrRepo.repositoryName ?? config.ecr.repositoryName;
+    return {
+      appName: config.appName,
+      domainName: config.domainName,
+      region,
+      accountId: config.accountId,
+      ecrRepositoryName: ecrRepoName,
+      ecrRepositoryUri: ecrRepo.repositoryUri ?? '',
+      ec2InstanceId,
+      securityGroupId: sgId,
+      ec2IamProfile: ec2Profile,
+      blueTargetGroupArn: blueTgArn,
+      greenTargetGroupArn: greenTgArn,
+      listenerRuleArn,
+      listenerRulePriority: rulePriority,
+      awsRoleArn,
+      dnsStatus,
+      githubSecrets: {
+        AWS_ROLE_ARN: awsRoleArn,
+        AWS_REGION: region,
+        AWS_ACCOUNT_ID: config.accountId,
+        ECR_REPOSITORY: ecrRepoName,
+        EC2_INSTANCE_ID: ec2InstanceId,
+        BLUE_TG_ARN: blueTgArn,
+        GREEN_TG_ARN: greenTgArn,
+        LISTENER_RULE_ARN: listenerRuleArn,
+      },
+      githubVariables: {
+        APP_NAME: config.appName,
+        BLUE_PORT: String(config.blueGreen.bluePort),
+        GREEN_PORT: String(config.blueGreen.greenPort),
+        CONTAINER_PORT: String(config.blueGreen.containerPort),
+        HEALTH_PATH: config.blueGreen.healthCheckPath,
+      },
+    };
+  }
+}

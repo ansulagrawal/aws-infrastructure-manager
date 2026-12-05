@@ -1,0 +1,25 @@
+templateId: acme-core-api
+appName: acme-core-api
+environment: production
+region: ap-south-1
+domainName: api.example.com
+preferredAlbName: shared-app-lb
+ec2:
+  osFamily: amazon-linux-2023
+  instanceType: t3.small
+  associatePublicIp: false
+  rootVolumeSizeGb: 30
+ecr:
+  repositoryName: acme-core-api
+  useExisting: false
+  imageTagMutability: IMMUTABLE
+blueGreen:
+  bluePort: 5001
+  greenPort: 5002
+  containerPort: 80
+  healthCheckPath: /health
+github:
+  repoUrlOrSlug: https://github.com/acme-corp/acme-core-api
+  sourceBranch: setup
+  targetBranch: main
+  createOidcRole: true
