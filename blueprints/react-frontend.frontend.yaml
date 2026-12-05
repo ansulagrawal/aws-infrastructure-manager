@@ -1,0 +1,22 @@
+templateId: react-frontend
+name: React Vite Frontend S3 + CloudFront + Optional Domain
+description: Reusable React SPA template matching frontend/react/.github/workflows/deploy.yml
+appName: acme-web-app
+environment: production
+region: ap-south-1
+s3:
+  bucketName: acme-web-app-prod
+  useExisting: false
+  versioning: true
+cloudFront:
+  spaRoutingFallback: true
+domain:
+  enabled: false
+  hostname: app.example.com
+  certificateMode: none
+github:
+  repoUrlOrSlug: acme-corp/acme-web-app
+  sourceBranch: setup
+  targetBranch: main
+  viteApiBaseUrl: https://api.example.com
+  createOidcRole: true
