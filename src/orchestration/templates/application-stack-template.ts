@@ -1,5 +1,6 @@
 import { ApplicationBlueprint } from '../../config/schemas/index.js';
 import { getDefaultPortForEngine } from '../../resources/rds/rds-manager.js';
+import { ValidationError } from '../../utils/errors.js';
 
 export interface StackTemplateInput {
   blueprint: ApplicationBlueprint;
@@ -65,6 +66,27 @@ export function generateApplicationStackTemplate(
     publicSubnetRefs = existing.publicSubnetIds ?? [];
     privateAppSubnetRefs = existing.privateAppSubnetIds ?? existing.publicSubnetIds ?? [];
     privateDbSubnetRefs = existing.privateDbSubnetIds ?? privateAppSubnetRefs;
+
+    if (
+      blueprint.network.alb?.enabled &&
+      !blueprint.network.alb.useExisting &&
+      publicSubnetRefs.length < 2 &&
+      blueprint.network.alb.scheme === 'internet-facing'
+    ) {
+      throw new ValidationError(
+        'Reusing an existing VPC with an internet-facing ALB requires at least 2 publicSubnetIds.',
+      );
+    }
+    if (blueprint.compute.type === 'ecs-fargate' && privateAppSubnetRefs.length === 0) {
+      throw new ValidationError(
+        'Reusing an existing VPC with ECS Fargate requires at least 1 privateAppSubnetIds (or subnet) ID.',
+      );
+    }
+    if (blueprint.database?.enabled && !blueprint.database.useExisting && privateDbSubnetRefs.length < 2) {
+      throw new ValidationError(
+        'Reusing an existing VPC with a new RDS database requires at least 2 privateDbSubnetIds in distinct AZs.',
+      );
+    }
   } else {
     const vpcCidr = blueprint.network.vpcCidr ?? '10.0.0.0/16';
     const az1 = availabilityZones[0] ?? `${blueprint.application.region}a`;
@@ -356,37 +378,76 @@ export function generateApplicationStackTemplate(
       },
     };
 
-    resources['AppDatabase'] = {
-      Type: 'AWS::RDS::DBInstance',
-      DeletionPolicy: 'Snapshot',
-      UpdateReplacePolicy: 'Snapshot',
-      Properties: {
-        DBInstanceIdentifier: `${prefix}-db`,
-        Engine: dbCfg.engine,
-        EngineVersion: dbCfg.engineVersion,
-        DBInstanceClass: dbCfg.instanceClass,
-        AllocatedStorage: String(dbCfg.allocatedStorageGb),
-        StorageType: 'gp3',
-        DBName: dbCfg.databaseName,
-        MasterUsername: {
-          'Fn::Sub': '{{resolve:secretsmanager:${DbCredentialsSecret}:SecretString:username}}',
+    const isAurora = dbCfg.engine === 'aurora-postgresql' || dbCfg.engine === 'aurora-mysql';
+    if (isAurora) {
+      resources['AppDatabaseCluster'] = {
+        Type: 'AWS::RDS::DBCluster',
+        DeletionPolicy: 'Snapshot',
+        UpdateReplacePolicy: 'Snapshot',
+        Properties: {
+          DBClusterIdentifier: `${prefix}-cluster`,
+          Engine: dbCfg.engine,
+          EngineVersion: dbCfg.engineVersion,
+          DatabaseName: dbCfg.databaseName,
+          MasterUsername: {
+            'Fn::Sub': '{{resolve:secretsmanager:${DbCredentialsSecret}:SecretString:username}}',
+          },
+          MasterUserPassword: {
+            'Fn::Sub': '{{resolve:secretsmanager:${DbCredentialsSecret}:SecretString:password}}',
+          },
+          DBSubnetGroupName: { Ref: 'DbSubnetGroup' },
+          VpcSecurityGroupIds: [{ Ref: 'DbSecurityGroup' }],
+          StorageEncrypted: dbCfg.encryption,
+          BackupRetentionPeriod: dbCfg.backupRetention,
+          DeletionProtection: dbCfg.deletionProtection,
+          Tags: commonTags,
         },
-        MasterUserPassword: {
-          'Fn::Sub': '{{resolve:secretsmanager:${DbCredentialsSecret}:SecretString:password}}',
+      };
+      resources['AppDatabaseWriter'] = {
+        Type: 'AWS::RDS::DBInstance',
+        Properties: {
+          DBInstanceIdentifier: `${prefix}-writer`,
+          DBClusterIdentifier: { Ref: 'AppDatabaseCluster' },
+          Engine: dbCfg.engine,
+          DBInstanceClass: dbCfg.instanceClass,
+          PubliclyAccessible: dbCfg.publiclyAccessible,
+          Tags: commonTags,
         },
-        DBSubnetGroupName: { Ref: 'DbSubnetGroup' },
-        VPCSecurityGroups: [{ Ref: 'DbSecurityGroup' }],
-        PubliclyAccessible: dbCfg.publiclyAccessible,
-        MultiAZ: dbCfg.multiAz,
-        StorageEncrypted: dbCfg.encryption,
-        BackupRetentionPeriod: dbCfg.backupRetention,
-        DeletionProtection: dbCfg.deletionProtection,
-        Tags: commonTags,
-      },
-    };
+      };
+      dbEndpointRef = { 'Fn::GetAtt': ['AppDatabaseCluster', 'Endpoint.Address'] };
+    } else {
+      resources['AppDatabase'] = {
+        Type: 'AWS::RDS::DBInstance',
+        DeletionPolicy: 'Snapshot',
+        UpdateReplacePolicy: 'Snapshot',
+        Properties: {
+          DBInstanceIdentifier: `${prefix}-db`,
+          Engine: dbCfg.engine,
+          EngineVersion: dbCfg.engineVersion,
+          DBInstanceClass: dbCfg.instanceClass,
+          AllocatedStorage: String(dbCfg.allocatedStorageGb),
+          StorageType: 'gp3',
+          DBName: dbCfg.databaseName,
+          MasterUsername: {
+            'Fn::Sub': '{{resolve:secretsmanager:${DbCredentialsSecret}:SecretString:username}}',
+          },
+          MasterUserPassword: {
+            'Fn::Sub': '{{resolve:secretsmanager:${DbCredentialsSecret}:SecretString:password}}',
+          },
+          DBSubnetGroupName: { Ref: 'DbSubnetGroup' },
+          VPCSecurityGroups: [{ Ref: 'DbSecurityGroup' }],
+          PubliclyAccessible: dbCfg.publiclyAccessible,
+          MultiAZ: dbCfg.multiAz,
+          StorageEncrypted: dbCfg.encryption,
+          BackupRetentionPeriod: dbCfg.backupRetention,
+          DeletionProtection: dbCfg.deletionProtection,
+          Tags: commonTags,
+        },
+      };
+      dbEndpointRef = { 'Fn::GetAtt': ['AppDatabase', 'Endpoint.Address'] };
+    }
 
     dbSecretArnRef = { Ref: 'DbCredentialsSecret' };
-    dbEndpointRef = { 'Fn::GetAtt': ['AppDatabase', 'Endpoint.Address'] };
     outputs['RdsEndpoint'] = { Value: dbEndpointRef };
     outputs['RdsSecretArn'] = { Value: dbSecretArnRef };
   }
