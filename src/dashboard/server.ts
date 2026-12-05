@@ -3,7 +3,7 @@ import { AwsSession } from '../core/aws-session.js';
 import { AwsClientFactory } from '../aws/clients/client-factory.js';
 import { ConfigManager } from '../config/config-manager.js';
 import { BlueprintManager } from '../config/blueprint-manager.js';
-import { AppLogger } from '../core/logger.js';
+import { AppLogger, ServerLogLevel } from '../core/logger.js';
 import { collectLiveInfrastructureOverview } from '../aws/discovery/live-overview.js';
 import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
 import { renderDashboardHtml } from './ui.js';
@@ -43,12 +43,13 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
   const css = renderDashboardStyles();
   const appJs = renderDashboardClientScript();
 
+  const logger = deps.logger ?? new AppLogger(deps.configManager);
   const ctx: ApiContext = {
     session: deps.session,
     clients: deps.clients,
     configManager: deps.configManager,
     blueprintManager: deps.blueprintManager ?? new BlueprintManager(deps.configManager),
-    logger: deps.logger ?? new AppLogger(deps.configManager, 'info'),
+    logger,
   };
 
   return async function handleDashboardRequest(
@@ -87,7 +88,37 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
         return { statusCode: 200, contentType: 'application/javascript; charset=utf-8', body: appJs };
       }
 
-      // Core Session & Overview
+      // Core Session, Overview, Server Logs & Live Jobs
+      if (method === 'GET' && url.pathname === '/api/server-logs') {
+        const sinceSeq = Number(url.searchParams.get('sinceSeq') ?? 0);
+        const limit = Number(url.searchParams.get('limit') ?? 200);
+        const levelParam = (url.searchParams.get('level') || 'all') as ServerLogLevel | 'all';
+        const search = url.searchParams.get('search') || undefined;
+        return jsonResponse(
+          200,
+          ctx.logger.getRecentLogs({ sinceSeq, limit, level: levelParam, search }),
+        );
+      }
+
+      if (method === 'DELETE' && url.pathname === '/api/server-logs') {
+        ctx.logger.clearBuffer();
+        ctx.logger.info('Cleared in-memory server log view');
+        return jsonResponse(200, { ok: true });
+      }
+
+      if (method === 'GET' && url.pathname === '/api/jobs') {
+        const limit = Number(url.searchParams.get('limit') ?? 25);
+        return jsonResponse(200, { jobs: ctx.logger.jobs.listJobs(limit) });
+      }
+
+      const jobMatch = url.pathname.match(/^\/api\/jobs\/([^/]+)$/);
+      if (jobMatch && method === 'GET') {
+        const jobId = decodeURIComponent(jobMatch[1]!);
+        const job = ctx.logger.jobs.getJob(jobId);
+        if (!job) return jsonResponse(404, { ok: false, error: `Job ${jobId} not found.` });
+        return jsonResponse(200, { job });
+      }
+
       if (method === 'GET' && url.pathname === '/api/health') {
         const state = ctx.session.requireActive();
         return jsonResponse(200, { ok: true, accountId: state.accountId, region: state.region });
@@ -140,6 +171,11 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
       return { statusCode: 404, contentType: 'text/plain; charset=utf-8', body: 'Not Found' };
     } catch (err) {
       const classified = classifyAwsError(err);
+      ctx.logger.error(`HTTP ${method} ${url.pathname} failed: ${classified.message}`, {
+        method,
+        path: url.pathname,
+        code: classified.code,
+      });
       const status =
         classified.code === 'VALIDATION_ERROR' || classified.code === 'DEPENDENCY_ERROR'
           ? 400
@@ -163,9 +199,44 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
 export async function startDashboardServer(
   options: DashboardHandlerDeps & { port?: number },
 ): Promise<DashboardServerHandle> {
-  const route = createDashboardRouteHandler(options);
+  const logger = options.logger ?? new AppLogger(options.configManager);
+  const depsWithLogger: DashboardHandlerDeps = { ...options, logger };
+  const route = createDashboardRouteHandler(depsWithLogger);
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+
+    // Real-time Server-Sent Events stream for server logs and step-tracked jobs
+    if ((req.method ?? 'GET') === 'GET' && reqUrl.pathname === '/api/logs/stream') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store',
+        Connection: 'keep-alive',
+        'X-Content-Type-Options': 'nosniff',
+      });
+
+      const sendEvent = (eventName: string, payload: unknown) => {
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      const initialLogs = logger.getRecentLogs({ limit: 150 });
+      const initialJobs = logger.jobs.listJobs(15);
+      sendEvent('snapshot', { ...initialLogs, jobs: initialJobs });
+
+      const unsubLogs = logger.subscribe((entry) => sendEvent('log', entry));
+      const unsubJobs = logger.jobs.subscribe((job) => sendEvent('job', job));
+      const keepAlive = setInterval(() => {
+        res.write(': keepalive\n\n');
+      }, 15000);
+
+      req.on('close', () => {
+        clearInterval(keepAlive);
+        unsubLogs();
+        unsubJobs();
+      });
+      return;
+    }
+
     const bodyText = ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method ?? '')
       ? await readBodyText(req)
       : '';

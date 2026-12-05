@@ -9,6 +9,7 @@ import {
   runLoggedApiOperation,
 } from './api-helpers.js';
 import {
+  BLUEGREEN_PROVISION_STEPS,
   BUILTIN_BLUEGREEN_PRESETS,
   BlueGreenEc2Orchestrator,
   BlueGreenEc2TemplateConfig,
@@ -31,9 +32,11 @@ import { CloudFrontManager } from '../resources/cloudfront/cloudfront-manager.js
 import { AcmManager } from '../resources/acm/acm-manager.js';
 import {
   BUILTIN_REACT_FRONTEND_PRESETS,
+  REACT_FRONTEND_PROVISION_STEPS,
   ReactFrontendOrchestrator,
   ReactFrontendTemplateConfig,
 } from '../deployments/react-frontend/react-s3-cloudfront-orchestrator.js';
+import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
 import { redactSensitiveData } from '../utils/validation.js';
 
 function loadSavedTemplates(configRootDir: string, suffix: string): Array<Record<string, unknown>> {
@@ -71,13 +74,14 @@ export async function handleBlueGreenAndGitHubRoutes(
 
   // 1. Bootstrap all selectable AWS & GitHub values for the Blue/Green EC2+ECR Template UI
   if (method === 'GET' && path === '/api/bluegreen/bootstrap') {
-    const albMgr = new AlbManager(ctx.clients.elbv2());
-    const tgMgr = new TargetGroupManager(ctx.clients.elbv2());
-    const vpcMgr = new VpcManager(ctx.clients.ec2());
-    const subnetMgr = new SubnetManager(ctx.clients.ec2());
-    const sgMgr = new SecurityGroupManager(ctx.clients.ec2());
-    const ec2Mgr = new Ec2Manager(ctx.clients.ec2());
-    const ecrMgr = new EcrManager(ctx.clients.ecr());
+    const targetRegion = url.searchParams.get('region') || active.region;
+    const albMgr = new AlbManager(ctx.clients.elbv2(targetRegion));
+    const tgMgr = new TargetGroupManager(ctx.clients.elbv2(targetRegion));
+    const vpcMgr = new VpcManager(ctx.clients.ec2(targetRegion));
+    const subnetMgr = new SubnetManager(ctx.clients.ec2(targetRegion));
+    const sgMgr = new SecurityGroupManager(ctx.clients.ec2(targetRegion));
+    const ec2Mgr = new Ec2Manager(ctx.clients.ec2(targetRegion));
+    const ecrMgr = new EcrManager(ctx.clients.ecr(targetRegion));
     const iamDisc = new IamDiscovery(ctx.clients.iam());
     const r53Mgr = new Route53Manager(ctx.clients.route53());
 
@@ -136,15 +140,26 @@ export async function handleBlueGreenAndGitHubRoutes(
                 .flatMap((r) => r.Conditions ?? [])
                 .filter((c) => c.Field === 'host-header')
                 .flatMap((c) => c.Values ?? []),
+              rules: rules
+                .filter((r) => !r.IsDefault && r.RuleArn)
+                .map((r) => ({
+                  arn: r.RuleArn ?? '',
+                  priority: Number(r.Priority ?? 0),
+                  hosts: (r.Conditions ?? [])
+                    .filter((c) => c.Field === 'host-header')
+                    .flatMap((c) => c.Values ?? []),
+                })),
             };
           }),
         };
       }),
     );
 
+    const regions = url.searchParams.get('region') || active.region;
     return jsonResponse(200, {
-      session: { accountId: active.accountId, region: active.region, arn: active.arn },
+      session: { accountId: active.accountId, region: regions, arn: active.arn },
       ghCliStatus,
+      regions: COMMON_AWS_REGIONS,
       presets: BUILTIN_BLUEGREEN_PRESETS,
       savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.bluegreen.yaml'),
       albs: albsWithListeners,
@@ -204,24 +219,96 @@ export async function handleBlueGreenAndGitHubRoutes(
 
   // 3. Provision isolated Blue/Green AWS infrastructure (EC2 + ECR + SG + Blue/Green TGs + ALB rule + OIDC Role)
   if (method === 'POST' && path === '/api/bluegreen/provision') {
-    const body = parseJsonBody<BlueGreenEc2TemplateConfig>(bodyText);
-    const orchestrator = new BlueGreenEc2Orchestrator(ctx.clients, ctx.configManager);
-    const result = await runLoggedApiOperation({
-      ctx,
-      operation: 'ProvisionBlueGreenEc2Stack',
-      resourceType: 'ec2',
-      resourceId: body.appName,
-      changesSummary: {
-        appName: body.appName,
-        domainName: body.domainName,
-        albArn: body.albArn,
-        ecrRepo: body.ecr?.repositoryName,
-        bluePort: body.blueGreen?.bluePort,
-        greenPort: body.blueGreen?.greenPort,
-      },
-      fn: () => orchestrator.provision({ ...body, accountId: active.accountId }),
+    const body = parseJsonBody<BlueGreenEc2TemplateConfig & { jobId?: string }>(bodyText);
+    const tracker = ctx.logger.jobs.createTracker({
+      jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
+      title: `Blue/Green EC2 Provision: ${body.appName}`,
+      category: 'bluegreen-ec2',
+      stepNames: BLUEGREEN_PROVISION_STEPS,
     });
-    return jsonResponse(201, { ok: true, result });
+    const orchestrator = new BlueGreenEc2Orchestrator(ctx.clients, ctx.configManager);
+    try {
+      const result = await runLoggedApiOperation({
+        ctx,
+        operation: 'ProvisionBlueGreenEc2Stack',
+        resourceType: 'ec2',
+        resourceId: body.appName,
+        changesSummary: {
+          appName: body.appName,
+          domainName: body.domainName,
+          albArn: body.albArn,
+          ecrRepo: body.ecr?.repositoryName,
+          bluePort: body.blueGreen?.bluePort,
+          greenPort: body.blueGreen?.greenPort,
+        },
+        fn: () => orchestrator.provision({ ...body, accountId: active.accountId }, tracker),
+      });
+      return jsonResponse(201, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), result });
+    } catch (error) {
+      tracker.failJob(error);
+      throw error;
+    }
+  }
+
+  // 3b. Update existing Blue/Green Target Groups, Host Rule, Weights, Health Check & DNS anytime
+  if (method === 'POST' && path === '/api/bluegreen/reconfigure') {
+    const body = parseJsonBody<{
+      jobId?: string;
+      appName: string;
+      domainName: string;
+      region?: string;
+      albArn?: string;
+      route53HostedZoneId?: string;
+      ec2InstanceId?: string;
+      blueTargetGroupArn: string;
+      greenTargetGroupArn: string;
+      listenerRuleArn: string;
+      bluePort?: number;
+      greenPort?: number;
+      blueWeight?: number;
+      greenWeight?: number;
+      healthCheckPath: string;
+    }>(bodyText);
+
+    const tracker = ctx.logger.jobs.createTracker({
+      jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
+      title: `Reconfigure Blue/Green Routing: ${body.appName}`,
+      category: 'bluegreen-ec2',
+      stepNames: [
+        'Update Blue & Green Target Group Health Checks',
+        'Modify Shared ALB Host-Header & Blue/Green Weights',
+        'Update Optional Route 53 Alias DNS Record',
+      ],
+    });
+    const orchestrator = new BlueGreenEc2Orchestrator(ctx.clients, ctx.configManager);
+    try {
+      const result = await runLoggedApiOperation({
+        ctx,
+        operation: 'ReconfigureBlueGreenEc2Stack',
+        resourceType: 'listener-rule',
+        resourceId: body.listenerRuleArn,
+        changesSummary: {
+          appName: body.appName,
+          domainName: body.domainName,
+          healthCheckPath: body.healthCheckPath,
+          blueWeight: body.blueWeight ?? 100,
+          greenWeight: body.greenWeight ?? 0,
+        },
+        fn: () =>
+          orchestrator.reconfigure(
+            {
+              ...body,
+              region: body.region ?? active.region,
+              accountId: active.accountId,
+            },
+            tracker,
+          ),
+      });
+      return jsonResponse(200, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), result });
+    } catch (error) {
+      tracker.failJob(error);
+      throw error;
+    }
   }
 
   // 4. GitHub CLI status
@@ -250,6 +337,7 @@ export async function handleBlueGreenAndGitHubRoutes(
   // 6. Push GitHub Secrets & Variables (via gh CLI when available, or REST API) and optional branch merge
   if (method === 'POST' && path === '/api/github/configure') {
     const body = parseJsonBody<{
+      jobId?: string;
       repoUrlOrSlug: string;
       token?: string;
       preferGhCli?: boolean;
@@ -259,47 +347,79 @@ export async function handleBlueGreenAndGitHubRoutes(
     }>(bodyText);
 
     const parsed = parseGitHubRepoInput(body.repoUrlOrSlug);
-
-    const result = await runLoggedApiOperation({
-      ctx,
-      operation: 'ConfigureGitHubDeploySecrets',
-      resourceType: 'github-repo',
-      resourceId: `${parsed.owner}/${parsed.repo}`,
-      changesSummary: {
-        secretKeys: Object.keys(body.secrets ?? {}),
-        variableKeys: Object.keys(body.variables ?? {}),
-        merge: body.mergeBranch ?? null,
-      },
-      fn: async () => {
-        const secretsRes = await ghClient.upsertRepositorySecrets(
-          parsed.owner,
-          parsed.repo,
-          body.secrets ?? {},
-          { token: body.token, preferGhCli: body.preferGhCli ?? true },
-        );
-        const varsRes = await ghClient.upsertRepositoryVariables(
-          parsed.owner,
-          parsed.repo,
-          body.variables ?? {},
-          { token: body.token, preferGhCli: body.preferGhCli ?? true },
-        );
-        let mergeRes = null;
-        if (body.mergeBranch) {
-          mergeRes = await ghClient.mergeBranch({
-            owner: parsed.owner,
-            repo: parsed.repo,
-            token: body.token,
-            preferGhCli: body.preferGhCli ?? true,
-            base: body.mergeBranch.base,
-            head: body.mergeBranch.head,
-            commitMessage: body.mergeBranch.commitMessage,
-          });
-        }
-        return { secretsRes, varsRes, mergeRes };
-      },
+    const stepNames = [
+      `Upsert GitHub Secrets (${Object.keys(body.secrets ?? {}).length})`,
+      `Upsert GitHub Variables (${Object.keys(body.variables ?? {}).length})`,
+      ...(body.mergeBranch ? [`Merge Branch ${body.mergeBranch.head} -> ${body.mergeBranch.base}`] : []),
+    ];
+    const tracker = ctx.logger.jobs.createTracker({
+      jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
+      title: `GitHub CI/CD Configure: ${parsed.owner}/${parsed.repo}`,
+      category: 'github',
+      stepNames,
     });
 
-    return jsonResponse(200, { ok: true, ...result });
+    try {
+      const result = await runLoggedApiOperation({
+        ctx,
+        operation: 'ConfigureGitHubDeploySecrets',
+        resourceType: 'github-repo',
+        resourceId: `${parsed.owner}/${parsed.repo}`,
+        changesSummary: {
+          secretKeys: Object.keys(body.secrets ?? {}),
+          variableKeys: Object.keys(body.variables ?? {}),
+          merge: body.mergeBranch ?? null,
+        },
+        fn: async () => {
+          const secretsRes = await tracker.runStep(
+            stepNames[0]!,
+            () =>
+              ghClient.upsertRepositorySecrets(
+                parsed.owner,
+                parsed.repo,
+                body.secrets ?? {},
+                { token: body.token, preferGhCli: body.preferGhCli ?? true },
+              ),
+            (r) => `${r.updated.length} secret(s) via ${r.method}`,
+          );
+          const varsRes = await tracker.runStep(
+            stepNames[1]!,
+            () =>
+              ghClient.upsertRepositoryVariables(
+                parsed.owner,
+                parsed.repo,
+                body.variables ?? {},
+                { token: body.token, preferGhCli: body.preferGhCli ?? true },
+              ),
+            (r) => `${r.updated.length} variable(s) via ${r.method}`,
+          );
+          let mergeRes = null;
+          if (body.mergeBranch) {
+            mergeRes = await tracker.runStep(
+              stepNames[2]!,
+              () =>
+                ghClient.mergeBranch({
+                  owner: parsed.owner,
+                  repo: parsed.repo,
+                  token: body.token,
+                  preferGhCli: body.preferGhCli ?? true,
+                  base: body.mergeBranch!.base,
+                  head: body.mergeBranch!.head,
+                  commitMessage: body.mergeBranch!.commitMessage,
+                }),
+              (m) => m.message,
+            );
+          }
+          tracker.completeJob(`Configured ${parsed.owner}/${parsed.repo}`);
+          return { secretsRes, varsRes, mergeRes };
+        },
+      });
+
+      return jsonResponse(200, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), ...result });
+    } catch (error) {
+      tracker.failJob(error);
+      throw error;
+    }
   }
 
   // 7. Merge GitHub Branch (e.g. setup -> main)
@@ -335,6 +455,7 @@ export async function handleBlueGreenAndGitHubRoutes(
 
   // 8. Bootstrap React Frontend S3 + CloudFront + Optional Domain/ACM + GitHub UI
   if (method === 'GET' && path === '/api/react-frontend/bootstrap') {
+    const targetRegion = url.searchParams.get('region') || active.region;
     const s3Mgr = new S3Manager((r) => ctx.clients.s3(r));
     const cfMgr = new CloudFrontManager(ctx.clients.cloudFront());
     const acmUsEast1Mgr = new AcmManager(ctx.clients.acm('us-east-1'), 'us-east-1');
@@ -352,18 +473,11 @@ export async function handleBlueGreenAndGitHubRoutes(
       ]);
 
     return jsonResponse(200, {
-      session: { accountId: active.accountId, region: active.region, arn: active.arn },
+      session: { accountId: active.accountId, region: targetRegion, arn: active.arn },
       ghCliStatus,
       presets: BUILTIN_REACT_FRONTEND_PRESETS,
       savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.frontend.yaml'),
-      regions: [
-        'ap-south-1',
-        'us-east-1',
-        'us-west-2',
-        'eu-west-1',
-        'eu-central-1',
-        'ap-southeast-1',
-      ],
+      regions: COMMON_AWS_REGIONS,
       s3Buckets: s3Buckets.map((b) => ({
         name: b.name,
         region: b.region ?? active.region,
@@ -396,30 +510,95 @@ export async function handleBlueGreenAndGitHubRoutes(
     const safeName = body.templateName.replace(/[^a-zA-Z0-9-_]/g, '-');
     const outPath = join(ctx.configManager.getPaths().blueprints, 'applications', `${safeName}.frontend.yaml`);
     writeFileSync(outPath, YAML.stringify(redactSensitiveData(body.template)), { encoding: 'utf8', mode: 0o600 });
+    ctx.logger.info(`Saved reusable React frontend template: ${safeName}.frontend.yaml`);
     return jsonResponse(201, { ok: true, path: outPath });
   }
 
   // 10. Provision React Frontend S3 (private + OAC) + CloudFront + Optional Domain/ACM + OIDC Role
   if (method === 'POST' && path === '/api/react-frontend/provision') {
-    const body = parseJsonBody<ReactFrontendTemplateConfig>(bodyText);
-    const orchestrator = new ReactFrontendOrchestrator(ctx.clients, ctx.configManager);
-    const result = await runLoggedApiOperation({
-      ctx,
-      operation: 'ProvisionReactFrontendStack',
-      resourceType: 's3',
-      resourceId: body.s3?.bucketName ?? body.appName,
-      changesSummary: {
-        appName: body.appName,
-        region: body.region,
-        s3BucketName: body.s3?.bucketName,
-        existingDistributionId: body.cloudFront?.existingDistributionId ?? null,
-        domainEnabled: body.domain?.enabled ?? false,
-        hostname: body.domain?.hostname ?? null,
-        certificateMode: body.domain?.certificateMode ?? 'none',
-      },
-      fn: () => orchestrator.provision({ ...body, accountId: active.accountId }),
+    const body = parseJsonBody<ReactFrontendTemplateConfig & { jobId?: string }>(bodyText);
+    const tracker = ctx.logger.jobs.createTracker({
+      jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
+      title: `React Frontend Provision: ${body.appName}`,
+      category: 'react-frontend',
+      stepNames: REACT_FRONTEND_PROVISION_STEPS,
     });
-    return jsonResponse(201, { ok: true, result });
+    const orchestrator = new ReactFrontendOrchestrator(ctx.clients, ctx.configManager);
+    try {
+      const result = await runLoggedApiOperation({
+        ctx,
+        operation: 'ProvisionReactFrontendStack',
+        resourceType: 's3',
+        resourceId: body.s3?.bucketName ?? body.appName,
+        changesSummary: {
+          appName: body.appName,
+          region: body.region,
+          s3BucketName: body.s3?.bucketName,
+          existingDistributionId: body.cloudFront?.existingDistributionId ?? null,
+          domainEnabled: body.domain?.enabled ?? false,
+          hostname: body.domain?.hostname ?? null,
+          certificateMode: body.domain?.certificateMode ?? 'none',
+        },
+        fn: () => orchestrator.provision({ ...body, accountId: active.accountId }, tracker),
+      });
+      return jsonResponse(201, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), result });
+    } catch (error) {
+      tracker.failJob(error);
+      throw error;
+    }
+  }
+
+  // 11. Reconfigure existing CloudFront distribution domain, us-east-1 ACM certificate, SPA fallback & Route 53 anytime
+  if (method === 'POST' && path === '/api/react-frontend/update-distribution') {
+    const body = parseJsonBody<{
+      jobId?: string;
+      appName?: string;
+      region?: string;
+      distributionId: string;
+      s3BucketName?: string;
+      spaRoutingFallback: boolean;
+      domain: ReactFrontendTemplateConfig['domain'];
+    }>(bodyText);
+
+    const tracker = ctx.logger.jobs.createTracker({
+      jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
+      title: `Update CloudFront Distribution: ${body.distributionId}`,
+      category: 'react-frontend',
+      stepNames: [
+        'Resolve / Validate or Request us-east-1 ACM Certificate',
+        'Update CloudFront Distribution Domain, Certificate & SPA Config',
+        'Update Bucket OAC Policy & Custom Domain DNS',
+      ],
+    });
+    const orchestrator = new ReactFrontendOrchestrator(ctx.clients, ctx.configManager);
+    try {
+      const result = await runLoggedApiOperation({
+        ctx,
+        operation: 'UpdateReactFrontendDistribution',
+        resourceType: 'cloudfront',
+        resourceId: body.distributionId,
+        changesSummary: {
+          distributionId: body.distributionId,
+          domainEnabled: body.domain?.enabled ?? false,
+          hostname: body.domain?.hostname ?? null,
+          certificateMode: body.domain?.certificateMode ?? 'none',
+          spaRoutingFallback: body.spaRoutingFallback,
+        },
+        fn: () =>
+          orchestrator.updateDistributionDomainAndCert(
+            {
+              ...body,
+              region: body.region ?? active.region,
+              accountId: active.accountId,
+            },
+            tracker,
+          ),
+      });
+      return jsonResponse(200, { ok: true, jobId: tracker.jobId, job: tracker.getSnapshot(), result });
+    } catch (error) {
+      tracker.failJob(error);
+      throw error;
+    }
   }
 
   return null;

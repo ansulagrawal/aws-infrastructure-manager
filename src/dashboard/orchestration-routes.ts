@@ -75,9 +75,38 @@ export async function handleOrchestrationApiRoute(
   if (method === 'POST' && path === '/api/settings') {
     const body = parseJsonBody<Record<string, unknown>>(bodyText);
     const current = ctx.configManager.loadSettings();
-    const updated = { ...current, ...body };
+    const updated = {
+      ...current,
+      ...body,
+      blueGreenDefaults: {
+        ...current.blueGreenDefaults,
+        ...((body['blueGreenDefaults'] as Record<string, unknown>) ?? {}),
+      },
+      reactFrontendDefaults: {
+        ...current.reactFrontendDefaults,
+        ...((body['reactFrontendDefaults'] as Record<string, unknown>) ?? {}),
+      },
+    };
     ctx.configManager.saveSettings(updated);
-    return jsonResponse(200, { ok: true, settings: ctx.configManager.loadSettings() });
+    const saved = ctx.configManager.loadSettings();
+    ctx.logger.setLevel(saved.logLevel);
+    ctx.logger.setConsoleLogging(saved.consoleLogging);
+    ctx.logger.info('Runtime settings updated', {
+      logLevel: saved.logLevel,
+      consoleLogging: saved.consoleLogging,
+      defaultRegion: saved.defaultRegion,
+      defaultEnvironment: saved.defaultEnvironment,
+    });
+    return jsonResponse(200, { ok: true, settings: saved });
+  }
+
+  if (method === 'POST' && path === '/api/settings/defaults') {
+    const body = parseJsonBody<Record<string, unknown>>(bodyText);
+    const current = ctx.configManager.loadDefaults();
+    const updated = { ...current, ...body };
+    ctx.configManager.saveDefaults(updated);
+    ctx.logger.info('Infrastructure defaults updated');
+    return jsonResponse(200, { ok: true, defaults: ctx.configManager.loadDefaults() });
   }
 
   // ---------------- Blueprints & Complete Stack Orchestration ----------------
@@ -173,40 +202,71 @@ export async function handleOrchestrationApiRoute(
     }
 
     if (action === 'deploy') {
-      const existingStack = await stackMgr.describeStack(stackName);
+      const tracker = ctx.logger.jobs.createTracker({
+        jobId: url.searchParams.get('jobId') || undefined,
+        title: `CloudFormation Deploy: ${stackName}`,
+        category: 'cloudformation',
+        stepNames: [
+          'Check Existing CloudFormation Stack',
+          'Create / Validate Change Set',
+          'Execute Change Set & Save Manifest',
+        ],
+      });
+
+      const existingStack = await tracker.runStep(
+        'Check Existing CloudFormation Stack',
+        () => stackMgr.describeStack(stackName),
+        (s) => (s ? `UPDATE ${stackName}` : `CREATE ${stackName}`),
+      );
       const csType = existingStack ? 'UPDATE' : 'CREATE';
       const csName = body.changeSetName ?? `web-deploy-${Date.now()}`;
-      if (!body.changeSetName) {
-        await csMgr.createAndDescribeChangeSet({
-          stackName,
-          changeSetName: csName,
-          changeSetType: csType,
-          templateBody: cfn.templateBody,
-          parameters: cfn.parameters,
-        });
-      }
 
-      await runLoggedApiOperation({
-        ctx,
-        operation: csType === 'CREATE' ? 'DeployApplicationStack' : 'UpdateApplicationStack',
-        resourceType: 'cloudformation-stack',
-        resourceId: stackName,
-        changesSummary: { blueprint: bp.application, stackName },
-        fn: () => csMgr.executeChangeSet(stackName, csName),
-      });
+      await tracker.runStep(
+        'Create / Validate Change Set',
+        async () => {
+          if (!body.changeSetName) {
+            await csMgr.createAndDescribeChangeSet({
+              stackName,
+              changeSetName: csName,
+              changeSetType: csType,
+              templateBody: cfn.templateBody,
+              parameters: cfn.parameters,
+            });
+          }
+          return csName;
+        },
+        (id) => `ChangeSet=${id} (${csType})`,
+      );
 
-      ctx.blueprintManager.saveApplicationBlueprint(name, bp);
-      const manifest = createDeploymentManifest({
-        blueprint: bp,
-        accountId: active.accountId,
-        stackName,
-        orchestrationMode: 'cloudformation',
-        resources: [],
-        endpoints: {},
-        status: 'deploying',
-      });
-      ctx.configManager.saveDeployment(manifest);
-      return jsonResponse(202, { ok: true, stackName, changeSetName: csName, status: 'executing' });
+      await tracker.runStep(
+        'Execute Change Set & Save Manifest',
+        async () => {
+          await runLoggedApiOperation({
+            ctx,
+            operation: csType === 'CREATE' ? 'DeployApplicationStack' : 'UpdateApplicationStack',
+            resourceType: 'cloudformation-stack',
+            resourceId: stackName,
+            changesSummary: { blueprint: bp.application, stackName },
+            fn: () => csMgr.executeChangeSet(stackName, csName),
+          });
+          ctx.blueprintManager.saveApplicationBlueprint(name, bp);
+          const manifest = createDeploymentManifest({
+            blueprint: bp,
+            accountId: active.accountId,
+            stackName,
+            orchestrationMode: 'cloudformation',
+            resources: [],
+            endpoints: {},
+            status: 'deploying',
+          });
+          ctx.configManager.saveDeployment(manifest);
+          return manifest.deploymentId;
+        },
+        (id) => `Manifest=${id}`,
+      );
+
+      const job = tracker.completeJob(`Started ${csType} on ${stackName}`);
+      return jsonResponse(202, { ok: true, stackName, changeSetName: csName, status: 'executing', jobId: job.jobId, job });
     }
   }
 
