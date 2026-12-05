@@ -11,8 +11,8 @@ import { promptConfirm, promptPassword, promptSelect, promptText } from './promp
 export async function runAuthenticationWizard(
   session: AwsSession,
   configManager: ConfigManager,
-  options?: { allowAccountSwitch?: boolean },
-): Promise<ActiveSessionState> {
+  options?: { allowAccountSwitch?: boolean; allowSkipAuth?: boolean; startupError?: string },
+): Promise<ActiveSessionState | null> {
   const settings = configManager.loadSettings();
   const discoveredProfiles = await session.credentialsManager.discoverProfiles();
 
@@ -51,6 +51,18 @@ export async function runAuthenticationWizard(
     },
   );
 
+  if (options?.allowSkipAuth) {
+    choices.push({
+      value: 'skip-web-auth',
+      label: 'Start Web Dashboard First (Configure AWS Credentials in Browser)',
+      hint: 'Starts local dashboard UI without blocking',
+    });
+  }
+
+  if (options?.startupError) {
+    p.note(options.startupError, 'AWS Authentication Needed');
+  }
+
   while (true) {
     const mode = await promptSelect({
       message: 'Select AWS authentication method:',
@@ -60,6 +72,11 @@ export async function runAuthenticationWizard(
           ? 'named-profile'
           : 'default-chain',
     });
+
+    if (mode === 'skip-web-auth') {
+      showInfo('Starting dashboard without active AWS session; configure AWS auth inside Web UI.');
+      return null;
+    }
 
     if (mode === 'sso-help') {
       p.note(session.credentialsManager.getSsoSetupInstructions(), 'AWS SSO Configuration Guide');
