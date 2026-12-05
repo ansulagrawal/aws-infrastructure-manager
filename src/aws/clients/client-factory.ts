@@ -1,17 +1,21 @@
 import { ACMClient } from '@aws-sdk/client-acm';
 import { ApplicationAutoScalingClient } from '@aws-sdk/client-application-auto-scaling';
 import { CloudFormationClient } from '@aws-sdk/client-cloudformation';
+import { CloudFrontClient } from '@aws-sdk/client-cloudfront';
 import { CloudWatchLogsClient } from '@aws-sdk/client-cloudwatch-logs';
 import { EC2Client } from '@aws-sdk/client-ec2';
 import { ECRClient } from '@aws-sdk/client-ecr';
 import { ECSClient } from '@aws-sdk/client-ecs';
 import { ElasticLoadBalancingV2Client } from '@aws-sdk/client-elastic-load-balancing-v2';
 import { IAMClient } from '@aws-sdk/client-iam';
+import { LambdaClient } from '@aws-sdk/client-lambda';
 import { PricingClient } from '@aws-sdk/client-pricing';
 import { RDSClient } from '@aws-sdk/client-rds';
 import { Route53Client } from '@aws-sdk/client-route-53';
 import { S3Client } from '@aws-sdk/client-s3';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
+import { SNSClient } from '@aws-sdk/client-sns';
+import { SQSClient } from '@aws-sdk/client-sqs';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { STSClient } from '@aws-sdk/client-sts';
 import { AwsSession } from '../../core/aws-session.js';
@@ -29,8 +33,12 @@ export interface AwsClientsBundle {
   route53: Route53Client;
   acm: ACMClient;
   cloudFormation: CloudFormationClient;
+  cloudFront: CloudFrontClient;
   cloudWatchLogs: CloudWatchLogsClient;
   autoScaling: ApplicationAutoScalingClient;
+  lambda: LambdaClient;
+  sqs: SQSClient;
+  sns: SNSClient;
   ssm: SSMClient;
   pricing: PricingClient;
 }
@@ -96,6 +104,22 @@ export class AwsClientFactory {
 
   public cloudFormation(regionOverride?: string): CloudFormationClient {
     return this.overrides?.cloudFormation ?? new CloudFormationClient(this.getConfig(regionOverride));
+  }
+
+  public cloudFront(): CloudFrontClient {
+    return this.overrides?.cloudFront ?? new CloudFrontClient(this.getConfig('us-east-1'));
+  }
+
+  public lambda(regionOverride?: string): LambdaClient {
+    return this.overrides?.lambda ?? new LambdaClient(this.getConfig(regionOverride));
+  }
+
+  public sqs(regionOverride?: string): SQSClient {
+    return this.overrides?.sqs ?? new SQSClient(this.getConfig(regionOverride));
+  }
+
+  public sns(regionOverride?: string): SNSClient {
+    return this.overrides?.sns ?? new SNSClient(this.getConfig(regionOverride));
   }
 
   public cloudWatchLogs(regionOverride?: string): CloudWatchLogsClient {
