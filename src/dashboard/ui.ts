@@ -15,10 +15,38 @@ export function renderDashboardHtml(): string {
       <div class="topbar-controls">
         <input id="search-box" type="search" placeholder="Filter tables..." />
         <select id="region-select"></select>
+        <button id="toggle-logs-btn" onclick="toggleLogDrawer()">Server Logs (<span id="log-count-pill">0</span>)</button>
+        <span id="active-job-pill" class="badge warn-b" style="display:none;cursor:pointer;" onclick="toggleLogDrawer(true)"></span>
         <button class="primary" id="refresh-btn">Refresh</button>
       </div>
     </header>
     <main class="content" id="main-view"></main>
+    <section class="log-drawer" id="live-log-drawer">
+      <div class="log-drawer-header">
+        <div class="row-actions">
+          <strong>Live Server Logs &amp; Step Progress</strong>
+          <span id="drawer-job-badge" class="badge ok">Idle</span>
+          <select id="drawer-level-filter" onchange="renderLogDrawerLines()">
+            <option value="all">Level: All</option>
+            <option value="debug">debug+</option>
+            <option value="info">info+</option>
+            <option value="warn">warn+</option>
+            <option value="error">error only</option>
+          </select>
+          <input id="drawer-search" type="search" placeholder="Search logs..." oninput="renderLogDrawerLines()" />
+        </div>
+        <div class="row-actions">
+          <label class="muted" style="font-size:11px;display:flex;align-items:center;gap:4px;">
+            <input type="checkbox" id="drawer-autoscroll" checked /> Auto-scroll
+          </label>
+          <button onclick="refreshLogsNow()">Refresh</button>
+          <button onclick="clearServerLogsUi()">Clear Buffer</button>
+          <button onclick="toggleLogDrawer(false)">Close</button>
+        </div>
+      </div>
+      <div id="drawer-active-job"></div>
+      <div class="log-drawer-body" id="drawer-log-lines"></div>
+    </section>
   </div>
 
   <div class="toast-container" id="toasts"></div>

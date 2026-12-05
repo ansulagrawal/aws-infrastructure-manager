@@ -5,11 +5,20 @@ const state = {
   overview: null,
   search: '',
   pendingConfirm: null,
+  logs: [],
+  latestLogSeq: 0,
+  jobs: [],
+  logMeta: { level: 'info', consoleLogging: true, logFilePath: '' },
+  activeJobId: null,
+  activeJobTargetId: null,
+  logDrawerOpen: false,
+  logStream: null,
 };
 
 const NAV_ITEMS = [
   { group: 'Monitor & Deploy' },
   { id: 'overview', label: 'Live Overview' },
+  { id: 'server-logs', label: 'Server Logs & Jobs' },
   { id: 'bluegreen-github', label: 'Blue/Green EC2 + GitHub' },
   { id: 'react-frontend', label: 'React S3 + CloudFront + GH' },
   { id: 'deploy', label: 'Deploy & Blueprints' },
@@ -122,6 +131,7 @@ async function renderPage() {
     if (!state.overview) await loadOverview();
     switch (state.page) {
       case 'overview': return await viewOverview(main);
+      case 'server-logs': return await viewServerLogsAndJobs(main);
       case 'bluegreen-github': return await viewBlueGreenGitHub(main);
       case 'react-frontend': return await viewReactFrontendGitHub(main);
       case 'deploy': return await viewDeployAndBlueprints(main);
@@ -173,8 +183,9 @@ async function viewOverview(main) {
     );
 }
 
-async function viewBlueGreenGitHub(main) {
-  const boot = await api('/api/bluegreen/bootstrap');
+async function viewBlueGreenGitHub(main, overrideRegion) {
+  const query = overrideRegion ? '?region=' + encodeURIComponent(overrideRegion) : '';
+  const boot = await api('/api/bluegreen/bootstrap' + query);
   window._bgBoot = boot;
 
   const presets = [
@@ -190,39 +201,43 @@ async function viewBlueGreenGitHub(main) {
       : '<span class="badge warn-b">gh CLI not installed — enter GitHub PAT (in-memory only)</span>';
 
   const instanceTypes = ['t3.micro', 't3.small', 't3.medium', 't3.large', 't4g.micro', 't4g.small', 't4g.medium', 'm6i.large'];
+  const regionOpts = (boot.regions || [boot.session.region]).map((r) => '<option value="' + esc(r) + '"' + (r === boot.session.region ? ' selected' : '') + '>' + esc(r) + '</option>').join('');
 
   main.innerHTML =
     '<div class="card"><h3><span>Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD (DotNet / PHP / Python)</span>' + ghPill + '</h3>' +
-      '<p class="muted">Templates matched to DotNet, PHP, and Python <code>.github/workflows/deploy.yml</code>. Each server gets its own isolated ECR, EC2 (Docker+SSM), Security Group, and Blue/Green Target Groups while sharing the selected ALB via host-header routing.</p>' +
+      '<p class="muted">Templates matched to DotNet, PHP, and Python <code>.github/workflows/deploy.yml</code>. Every setting is editable and reconfigurable at any time.</p>' +
       '<div class="form-grid">' +
         '<div class="field"><label>Select Template / Server Preset</label><select id="bg-preset" onchange="applyBgPreset()">' + presets.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label>AWS Region (reloadable anytime)</label><select id="bg-region" onchange="reloadBgRegion()">' + regionOpts + '</select></div>' +
         '<div class="field"><label>App Name (vars.APP_NAME)</label><input id="bg-app" /></div>' +
-        '<div class="field"><label>Environment</label><select id="bg-env"><option value="production">production</option><option value="staging">staging</option><option value="development">development</option></select></div>' +
+        '<div class="field"><label>Environment</label><select id="bg-env"><option value="production">production</option><option value="staging">staging</option><option value="development">development</option><option value="sandbox">sandbox</option></select></div>' +
         '<div class="field"><label>Domain / Host Header</label><input id="bg-domain" placeholder="crm.api.example.com" /></div>' +
       '</div>' +
     '</div>' +
 
     '<div class="grid-2">' +
-      '<div class="card"><h3>1. Shared ALB, Listener & Route 53</h3>' +
+      '<div class="card"><h3>1. Shared ALB, Listener &amp; Route 53</h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>Shared ALB (e.g. shared-app-lb)</label><select id="bg-alb" onchange="onBgAlbChange()">' +
             (boot.albs.length ? boot.albs.map((a) => '<option value="' + esc(a.arn) + '">' + esc(a.name + ' (' + a.vpcId + ')') + '</option>').join('') : '<option value="">No ALBs found in region</option>') +
           '</select></div>' +
           '<div class="field"><label>ALB Listener (HTTPS :443 preferred)</label><select id="bg-listener" onchange="onBgListenerChange()"></select></div>' +
+          '<div class="field"><label>Listener Rule Mode (Create New or Update Existing)</label><select id="bg-rule-existing" onchange="onBgRuleSelect()"><option value="">Create New Weighted Host Rule</option></select></div>' +
           '<div class="field"><label>Rule Priority (auto non-conflicting)</label><input id="bg-priority" type="number" value="10" /></div>' +
+          '<div class="field"><label>Blue / Green Traffic Weights (%)</label><div class="row-actions"><input id="bg-blue-weight" type="number" value="100" min="0" max="100" style="width:85px;" /><span>/</span><input id="bg-green-weight" type="number" value="0" min="0" max="100" style="width:85px;" /></div></div>' +
           '<div class="field"><label>Route 53 Hosted Zone</label><select id="bg-r53"><option value="">External DNS (Show CNAME target)</option>' + boot.route53Zones.map((z) => '<option value="' + esc(z.id) + '">' + esc(z.name) + '</option>').join('') + '</select></div>' +
         '</div>' +
       '</div>' +
 
-      '<div class="card"><h3>2. Dedicated ECR & Blue/Green Target Groups</h3>' +
+      '<div class="card"><h3>2. Dedicated ECR &amp; Blue/Green Target Groups</h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>ECR Mode</label><select id="bg-ecr-mode"><option value="new">Create New Dedicated ECR Repo</option>' + boot.ecrRepositories.map((r) => '<option value="reuse:' + esc(r.name) + '">Reuse: ' + esc(r.name) + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>ECR Repository Name</label><input id="bg-ecr-name" /></div>' +
           '<div class="field"><label>Tag Mutability</label><select id="bg-ecr-mut"><option value="IMMUTABLE">IMMUTABLE</option><option value="MUTABLE">MUTABLE</option></select></div>' +
+          '<div class="field"><label>Blue Target Group (New or Existing)</label><select id="bg-blue-tg"><option value="">Create New Blue Target Group</option>' + boot.targetGroups.map((t) => '<option value="' + esc(t.arn) + '">Reuse: ' + esc(t.name + ' (:' + t.port + ')') + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>Green Target Group (New or Existing)</label><select id="bg-green-tg"><option value="">Create New Green Target Group</option>' + boot.targetGroups.map((t) => '<option value="' + esc(t.arn) + '">Reuse: ' + esc(t.name + ' (:' + t.port + ')') + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>Health Check Path (vars.HEALTH_PATH)</label><input id="bg-health" value="/health" /></div>' +
-          '<div class="field"><label>BLUE_PORT</label><input id="bg-blue-port" type="number" value="5001" /></div>' +
-          '<div class="field"><label>GREEN_PORT</label><input id="bg-green-port" type="number" value="5002" /></div>' +
-          '<div class="field"><label>CONTAINER_PORT</label><input id="bg-container-port" type="number" value="80" /></div>' +
+          '<div class="field"><label>BLUE_PORT / GREEN_PORT / CONTAINER_PORT</label><div class="row-actions"><input id="bg-blue-port" type="number" value="5001" style="width:76px;" /><input id="bg-green-port" type="number" value="5002" style="width:76px;" /><input id="bg-container-port" type="number" value="80" style="width:76px;" /></div></div>' +
         '</div>' +
       '</div>' +
     '</div>' +
@@ -253,12 +268,13 @@ async function viewBlueGreenGitHub(main) {
         '<div class="row-actions">' +
           '<button onclick="loadBgBranches()">Fetch GitHub Branches</button>' +
           '<button onclick="saveBgTemplateUi()">Save Reusable Template</button>' +
+          '<button onclick="reconfigureBgUi()">Update Routing &amp; Health Anytime</button>' +
           '<button class="primary" onclick="provisionBgAwsUi()">Step 1: Provision AWS Resources</button>' +
         '</div>' +
       '</div>' +
     '</div>' +
 
-    '<div class="card"><h3>5. GitHub Secrets & Variables Preview (Matches deploy.yml)</h3>' +
+    '<div class="card"><h3>5. GitHub Secrets &amp; Variables Preview (Editable Anytime)</h3>' +
       '<div class="form-grid">' +
         '<div class="field"><label>AWS_ROLE_ARN</label><input id="sec-role" /></div>' +
         '<div class="field"><label>AWS_REGION</label><input id="sec-region" value="' + esc(boot.session.region) + '" /></div>' +
@@ -270,11 +286,12 @@ async function viewBlueGreenGitHub(main) {
         '<div class="field"><label>LISTENER_RULE_ARN</label><input id="sec-rule" /></div>' +
       '</div>' +
       '<div class="row-actions">' +
-        '<button class="primary" onclick="pushGitHubSecretsUi(false)">Step 2: Push Secrets & Variables to GitHub</button>' +
-        '<button class="warn" onclick="pushGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars & Merge Branch</button>' +
+        '<button class="primary" onclick="pushGitHubSecretsUi(false)">Step 2: Push Secrets &amp; Variables to GitHub</button>' +
+        '<button class="warn" onclick="pushGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars &amp; Merge Branch</button>' +
         '<button onclick="mergeGitHubBranchOnlyUi()">Step 3 Only: Merge Branch</button>' +
       '</div>' +
     '</div>' +
+    '<div id="bg-step-box"></div>' +
     '<div id="bg-out"></div>';
 
   onBgOsChange();
@@ -350,6 +367,60 @@ function onBgListenerChange() {
   if (l?.suggestedNextPriority) {
     document.getElementById('bg-priority').value = l.suggestedNextPriority;
   }
+  const ruleSel = document.getElementById('bg-rule-existing');
+  if (ruleSel) {
+    const existingRules = l?.rules || [];
+    ruleSel.innerHTML = '<option value="">Create New Weighted Host Rule</option>' +
+      existingRules.map((r) => '<option value="' + esc(r.arn) + '">Update Rule (P' + r.priority + ': ' + esc((r.hosts || []).join(', ') || r.arn) + ')</option>').join('');
+  }
+}
+
+function onBgRuleSelect() {
+  const val = document.getElementById('bg-rule-existing').value;
+  if (val) {
+    document.getElementById('sec-rule').value = val;
+  }
+}
+
+async function reloadBgRegion() {
+  const region = document.getElementById('bg-region').value;
+  document.getElementById('sec-region').value = region;
+  await viewBlueGreenGitHub(document.getElementById('main-view'), region);
+  toast('Loaded Blue/Green AWS resources for ' + region, 'success');
+}
+
+function newClientJobId() {
+  return 'job-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+async function runWithStepTracking(targetBoxId, apiFn) {
+  const jobId = newClientJobId();
+  state.activeJobId = jobId;
+  state.activeJobTargetId = targetBoxId;
+  const box = document.getElementById(targetBoxId);
+  if (box) box.innerHTML = '<div class="card"><span class="muted">Starting tracked operation (' + esc(jobId) + ')...</span></div>';
+
+  const poller = setInterval(async () => {
+    try {
+      const [jobRes, logsRes] = await Promise.all([
+        api('/api/jobs/' + encodeURIComponent(jobId)).catch(() => null),
+        api('/api/server-logs?sinceSeq=' + state.latestLogSeq).catch(() => null),
+      ]);
+      if (logsRes && Array.isArray(logsRes.entries)) {
+        ingestServerLogs(logsRes.entries, logsRes);
+      }
+      if (jobRes && jobRes.job) {
+        upsertJobSnapshot(jobRes.job);
+      }
+    } catch {}
+  }, 600);
+
+  try {
+    return await apiFn(jobId);
+  } finally {
+    clearInterval(poller);
+    await refreshLogsNow();
+  }
 }
 
 async function loadBgBranches() {
@@ -381,7 +452,7 @@ async function saveBgTemplateUi() {
           templateId: appName,
           appName,
           environment: document.getElementById('bg-env').value,
-          region: state.overview.session.region,
+          region: document.getElementById('bg-region').value,
           domainName: document.getElementById('bg-domain').value.trim(),
           ecr: { repositoryName: document.getElementById('bg-ecr-name').value.trim() },
           blueGreen: {
@@ -413,10 +484,11 @@ async function provisionBgAwsUi() {
       templateId: document.getElementById('bg-preset').value,
       appName: document.getElementById('bg-app').value.trim(),
       environment: document.getElementById('bg-env').value,
-      region: state.overview.session.region,
+      region: document.getElementById('bg-region').value,
       domainName: document.getElementById('bg-domain').value.trim(),
       albArn: document.getElementById('bg-alb').value,
       listenerArn: document.getElementById('bg-listener').value,
+      existingListenerRuleArn: document.getElementById('bg-rule-existing').value || undefined,
       listenerRulePriority: Number(document.getElementById('bg-priority').value),
       route53HostedZoneId: document.getElementById('bg-r53').value || undefined,
       ec2: {
@@ -441,6 +513,8 @@ async function provisionBgAwsUi() {
         greenPort: Number(document.getElementById('bg-green-port').value),
         containerPort: Number(document.getElementById('bg-container-port').value),
         healthCheckPath: document.getElementById('bg-health').value.trim(),
+        existingBlueTgArn: document.getElementById('bg-blue-tg').value || undefined,
+        existingGreenTgArn: document.getElementById('bg-green-tg').value || undefined,
       },
       github: {
         repoUrlOrSlug: document.getElementById('bg-gh-repo').value.trim(),
@@ -451,9 +525,12 @@ async function provisionBgAwsUi() {
       },
     };
 
-    toast('Provisioning isolated AWS resources (EC2 launch waits until running)...', 'info');
-    const res = await api('/api/bluegreen/provision', { method: 'POST', body: JSON.stringify(payload) });
+    toast('Provisioning isolated AWS resources (step-by-step logs active)...', 'info');
+    const res = await runWithStepTracking('bg-step-box', (jobId) =>
+      api('/api/bluegreen/provision', { method: 'POST', body: JSON.stringify({ ...payload, jobId }) }),
+    );
     const r = res.result;
+    if (res.job) upsertJobSnapshot(res.job);
     document.getElementById('sec-role').value = r.githubSecrets.AWS_ROLE_ARN;
     document.getElementById('sec-region').value = r.githubSecrets.AWS_REGION;
     document.getElementById('sec-acct').value = r.githubSecrets.AWS_ACCOUNT_ID;
@@ -469,6 +546,44 @@ async function provisionBgAwsUi() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
+async function reconfigureBgUi() {
+  try {
+    const blueTgArn = document.getElementById('sec-btg').value.trim() || document.getElementById('bg-blue-tg').value;
+    const greenTgArn = document.getElementById('sec-gtg').value.trim() || document.getElementById('bg-green-tg').value;
+    const listenerRuleArn = document.getElementById('sec-rule').value.trim() || document.getElementById('bg-rule-existing').value;
+    if (!blueTgArn || !greenTgArn || !listenerRuleArn) {
+      toast('Select or fill Blue TG ARN, Green TG ARN, and Listener Rule ARN to reconfigure.', 'error');
+      return;
+    }
+    const res = await runWithStepTracking('bg-step-box', (jobId) =>
+      api('/api/bluegreen/reconfigure', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          appName: document.getElementById('bg-app').value.trim(),
+          domainName: document.getElementById('bg-domain').value.trim(),
+          region: document.getElementById('bg-region').value,
+          albArn: document.getElementById('bg-alb').value || undefined,
+          route53HostedZoneId: document.getElementById('bg-r53').value || undefined,
+          ec2InstanceId: document.getElementById('sec-ec2').value.trim() || document.getElementById('bg-ec2-existing').value || undefined,
+          blueTargetGroupArn: blueTgArn,
+          greenTargetGroupArn: greenTgArn,
+          listenerRuleArn,
+          bluePort: Number(document.getElementById('bg-blue-port').value),
+          greenPort: Number(document.getElementById('bg-green-port').value),
+          blueWeight: Number(document.getElementById('bg-blue-weight').value),
+          greenWeight: Number(document.getElementById('bg-green-weight').value),
+          healthCheckPath: document.getElementById('bg-health').value.trim(),
+        }),
+      }),
+    );
+    if (res.job) upsertJobSnapshot(res.job);
+    document.getElementById('bg-out').innerHTML =
+      '<div class="card"><h3>Reconfigured Blue/Green Routing &amp; Health</h3><pre class="codebox">' + esc(JSON.stringify(res.result, null, 2)) + '</pre></div>';
+    toast('Blue/Green target groups & listener rule updated!', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
 async function pushGitHubSecretsUi(alsoMerge) {
   try {
     const repoUrlOrSlug = document.getElementById('bg-gh-repo').value.trim();
@@ -480,33 +595,37 @@ async function pushGitHubSecretsUi(alsoMerge) {
       return;
     }
 
-    const res = await api('/api/github/configure', {
-      method: 'POST',
-      body: JSON.stringify({
-        repoUrlOrSlug,
-        token: token || undefined,
-        preferGhCli,
-        secrets: {
-          AWS_ROLE_ARN: document.getElementById('sec-role').value.trim(),
-          AWS_REGION: document.getElementById('sec-region').value.trim(),
-          AWS_ACCOUNT_ID: document.getElementById('sec-acct').value.trim(),
-          ECR_REPOSITORY: document.getElementById('sec-ecr').value.trim(),
-          EC2_INSTANCE_ID: document.getElementById('sec-ec2').value.trim(),
-          BLUE_TG_ARN: document.getElementById('sec-btg').value.trim(),
-          GREEN_TG_ARN: document.getElementById('sec-gtg').value.trim(),
-          LISTENER_RULE_ARN: document.getElementById('sec-rule').value.trim(),
-        },
-        variables: {
-          APP_NAME: document.getElementById('bg-app').value.trim(),
-          BLUE_PORT: document.getElementById('bg-blue-port').value.trim(),
-          GREEN_PORT: document.getElementById('bg-green-port').value.trim(),
-          CONTAINER_PORT: document.getElementById('bg-container-port').value.trim(),
-          HEALTH_PATH: document.getElementById('bg-health').value.trim(),
-        },
-        mergeBranch: alsoMerge ? { base: tgt, head: src } : undefined,
+    const res = await runWithStepTracking('bg-step-box', (jobId) =>
+      api('/api/github/configure', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          repoUrlOrSlug,
+          token: token || undefined,
+          preferGhCli,
+          secrets: {
+            AWS_ROLE_ARN: document.getElementById('sec-role').value.trim(),
+            AWS_REGION: document.getElementById('sec-region').value.trim(),
+            AWS_ACCOUNT_ID: document.getElementById('sec-acct').value.trim(),
+            ECR_REPOSITORY: document.getElementById('sec-ecr').value.trim(),
+            EC2_INSTANCE_ID: document.getElementById('sec-ec2').value.trim(),
+            BLUE_TG_ARN: document.getElementById('sec-btg').value.trim(),
+            GREEN_TG_ARN: document.getElementById('sec-gtg').value.trim(),
+            LISTENER_RULE_ARN: document.getElementById('sec-rule').value.trim(),
+          },
+          variables: {
+            APP_NAME: document.getElementById('bg-app').value.trim(),
+            BLUE_PORT: document.getElementById('bg-blue-port').value.trim(),
+            GREEN_PORT: document.getElementById('bg-green-port').value.trim(),
+            CONTAINER_PORT: document.getElementById('bg-container-port').value.trim(),
+            HEALTH_PATH: document.getElementById('bg-health').value.trim(),
+          },
+          mergeBranch: alsoMerge ? { base: tgt, head: src } : undefined,
+        }),
       }),
-    });
+    );
 
+    if (res.job) upsertJobSnapshot(res.job);
     document.getElementById('bg-out').innerHTML = '<div class="card"><h3>GitHub Configuration Result (' + esc(res.secretsRes.method) + ')</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
     toast('GitHub secrets & variables updated via ' + res.secretsRes.method + (res.mergeRes ? ' + merged!' : '!'), 'success');
   } catch (e) { toast(e.message, 'error'); }
@@ -532,8 +651,9 @@ async function mergeGitHubBranchOnlyUi() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
-async function viewReactFrontendGitHub(main) {
-  const boot = await api('/api/react-frontend/bootstrap');
+async function viewReactFrontendGitHub(main, overrideRegion) {
+  const query = overrideRegion ? '?region=' + encodeURIComponent(overrideRegion) : '';
+  const boot = await api('/api/react-frontend/bootstrap' + query);
   window._rfBoot = boot;
 
   const presets = [
@@ -573,7 +693,7 @@ async function viewReactFrontendGitHub(main) {
         '<div class="field"><label>Select Frontend Template</label><select id="rf-preset" onchange="applyRfPreset()">' + presets.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('') + '</select></div>' +
         '<div class="field"><label>App Name</label><input id="rf-app" /></div>' +
         '<div class="field"><label>Environment</label><select id="rf-env"><option value="production">production</option><option value="staging">staging</option><option value="development">development</option><option value="sandbox">sandbox</option></select></div>' +
-        '<div class="field"><label>AWS Region (vars.AWS_REGION)</label><select id="rf-region">' + boot.regions.map((r) => '<option value="' + esc(r) + '">' + esc(r) + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label>AWS Region (vars.AWS_REGION — reloadable anytime)</label><select id="rf-region" onchange="reloadRfRegion()">' + boot.regions.map((r) => '<option value="' + esc(r) + '"' + (r === boot.session.region ? ' selected' : '') + '>' + esc(r) + '</option>').join('') + '</select></div>' +
       '</div>' +
     '</div>' +
 
@@ -614,11 +734,12 @@ async function viewReactFrontendGitHub(main) {
         '<div class="row-actions">' +
           '<button onclick="loadRfBranches()">Fetch GitHub Branches</button>' +
           '<button onclick="saveRfTemplateUi()">Save Reusable Template</button>' +
+          '<button onclick="updateRfDistributionUi()">Update CloudFront Domain / Cert / SPA Anytime</button>' +
           '<button class="primary" onclick="provisionRfAwsUi()">Step 1: Provision S3 + CloudFront</button>' +
         '</div>' +
       '</div>' +
 
-      '<div class="card"><h3>4. GitHub Secrets & Variables Preview (deploy.yml)</h3>' +
+      '<div class="card"><h3>4. GitHub Secrets &amp; Variables Preview (Editable Anytime)</h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>secrets.AWS_ROLE_ARN</label><input id="rf-sec-role" /></div>' +
           '<div class="field"><label>secrets.AWS_S3_BUCKET</label><input id="rf-sec-bucket" /></div>' +
@@ -628,15 +749,26 @@ async function viewReactFrontendGitHub(main) {
           '<div class="field"><label>vars.VITE_API_BASE_URL</label><input id="rf-var-apiurl" /></div>' +
         '</div>' +
         '<div class="row-actions">' +
-          '<button class="primary" onclick="pushRfGitHubSecretsUi(false)">Step 2: Push Secrets & Variables to GitHub</button>' +
-          '<button class="warn" onclick="pushRfGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars & Merge Branch</button>' +
+          '<button class="primary" onclick="pushRfGitHubSecretsUi(false)">Step 2: Push Secrets &amp; Variables to GitHub</button>' +
+          '<button class="warn" onclick="pushRfGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars &amp; Merge Branch</button>' +
           '<button onclick="mergeRfGitHubBranchOnlyUi()">Step 3 Only: Merge Branch</button>' +
         '</div>' +
       '</div>' +
     '</div>' +
+    '<div id="rf-step-box"></div>' +
     '<div id="rf-out"></div>';
 
   applyRfPreset();
+  if (overrideRegion) {
+    document.getElementById('rf-region').value = overrideRegion;
+    document.getElementById('rf-var-region').value = overrideRegion;
+  }
+}
+
+async function reloadRfRegion() {
+  const region = document.getElementById('rf-region').value;
+  await viewReactFrontendGitHub(document.getElementById('main-view'), region);
+  toast('Reloaded React Frontend AWS resources for ' + region, 'success');
 }
 
 function onRfS3ModeChange() {
@@ -649,20 +781,19 @@ function onRfS3ModeChange() {
 }
 
 function onRfDomainToggle() {
+  // Never lock fields so everything remains configurable at any time; sync visual helper only
   const enabled = document.getElementById('rf-domain-enabled').value === 'true';
-  document.getElementById('rf-domain').disabled = !enabled;
-  document.getElementById('rf-cert-mode').disabled = !enabled;
-  if (!enabled) {
+  if (!enabled && document.getElementById('rf-cert-mode').value === '') {
     document.getElementById('rf-cert-mode').value = 'none';
   }
-  onRfCertModeChange();
 }
 
 function onRfCertModeChange() {
-  const enabled = document.getElementById('rf-domain-enabled').value === 'true';
+  // All fields remain editable at all times; auto-enables custom domain when user selects an ACM cert mode
   const mode = document.getElementById('rf-cert-mode').value;
-  const acmSel = document.getElementById('rf-acm-arn');
-  acmSel.disabled = !enabled || mode !== 'existing-us-east-1';
+  if (mode !== 'none') {
+    document.getElementById('rf-domain-enabled').value = 'true';
+  }
 }
 
 function applyRfPreset() {
@@ -797,9 +928,12 @@ async function provisionRfAwsUi() {
       },
     };
 
-    toast('Provisioning private S3 bucket, OAC, CloudFront & OIDC role...', 'info');
-    const res = await api('/api/react-frontend/provision', { method: 'POST', body: JSON.stringify(payload) });
+    toast('Provisioning private S3 bucket, OAC, CloudFront & OIDC role (tracked)...', 'info');
+    const res = await runWithStepTracking('rf-step-box', (jobId) =>
+      api('/api/react-frontend/provision', { method: 'POST', body: JSON.stringify({ ...payload, jobId }) }),
+    );
     const r = res.result;
+    if (res.job) upsertJobSnapshot(res.job);
     document.getElementById('rf-sec-role').value = r.githubSecrets.AWS_ROLE_ARN;
     document.getElementById('rf-sec-bucket').value = r.githubSecrets.AWS_S3_BUCKET;
     document.getElementById('rf-sec-cfid').value = r.githubSecrets.CLOUDFRONT_DISTRIBUTION_ID;
@@ -810,6 +944,45 @@ async function provisionRfAwsUi() {
     document.getElementById('rf-out').innerHTML =
       '<div class="card"><h3>Provisioned React Frontend (' + esc(r.appName) + ')</h3><p class="muted">' + esc(r.dnsStatus) + '</p><pre class="codebox">' + esc(JSON.stringify(r, null, 2)) + '</pre></div>';
     toast('S3 + CloudFront provisioned! Review secrets and click Step 2.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function updateRfDistributionUi() {
+  try {
+    const distributionId = document.getElementById('rf-sec-cfid').value.trim() || document.getElementById('rf-cf-existing').value;
+    if (!distributionId) {
+      toast('Select an existing CloudFront Distribution or enter CLOUDFRONT_DISTRIBUTION_ID to update.', 'error');
+      return;
+    }
+    const domainEnabled = document.getElementById('rf-domain-enabled').value === 'true';
+    const certMode = domainEnabled ? document.getElementById('rf-cert-mode').value : 'none';
+    const s3Mode = document.getElementById('rf-s3-mode').value;
+    const bucketName = s3Mode.startsWith('reuse:') ? s3Mode.slice(6) : document.getElementById('rf-s3-name').value.trim();
+
+    const res = await runWithStepTracking('rf-step-box', (jobId) =>
+      api('/api/react-frontend/update-distribution', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          appName: document.getElementById('rf-app').value.trim() || undefined,
+          region: document.getElementById('rf-region').value,
+          distributionId,
+          s3BucketName: bucketName || undefined,
+          spaRoutingFallback: document.getElementById('rf-cf-spa').value === 'true',
+          domain: {
+            enabled: domainEnabled,
+            hostname: domainEnabled ? (document.getElementById('rf-domain').value.trim() || undefined) : undefined,
+            certificateMode: certMode,
+            existingAcmCertArn: certMode === 'existing-us-east-1' ? (document.getElementById('rf-acm-arn').value || undefined) : undefined,
+            route53HostedZoneId: document.getElementById('rf-r53').value || undefined,
+          },
+        }),
+      }),
+    );
+    if (res.job) upsertJobSnapshot(res.job);
+    document.getElementById('rf-out').innerHTML =
+      '<div class="card"><h3>Updated CloudFront Distribution (' + esc(res.result.distributionId) + ')</h3><p class="muted">' + esc(res.result.dnsStatus) + '</p><pre class="codebox">' + esc(JSON.stringify(res.result, null, 2)) + '</pre></div>';
+    toast('CloudFront distribution domain/cert/SPA updated!', 'success');
   } catch (e) { toast(e.message, 'error'); }
 }
 
@@ -838,18 +1011,22 @@ async function pushRfGitHubSecretsUi(alsoMerge) {
     const apiUrl = document.getElementById('rf-var-apiurl').value.trim();
     if (apiUrl) variables.VITE_API_BASE_URL = apiUrl;
 
-    const res = await api('/api/github/configure', {
-      method: 'POST',
-      body: JSON.stringify({
-        repoUrlOrSlug,
-        token: token || undefined,
-        preferGhCli,
-        secrets,
-        variables,
-        mergeBranch: alsoMerge ? { base: tgt, head: src } : undefined,
+    const res = await runWithStepTracking('rf-step-box', (jobId) =>
+      api('/api/github/configure', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          repoUrlOrSlug,
+          token: token || undefined,
+          preferGhCli,
+          secrets,
+          variables,
+          mergeBranch: alsoMerge ? { base: tgt, head: src } : undefined,
+        }),
       }),
-    });
+    );
 
+    if (res.job) upsertJobSnapshot(res.job);
     document.getElementById('rf-out').innerHTML = '<div class="card"><h3>GitHub Configuration Result (' + esc(res.secretsRes.method) + ')</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
     toast('GitHub secrets & variables updated via ' + res.secretsRes.method + (res.mergeRes ? ' + merged!' : '!'), 'success');
   } catch (e) { toast(e.message, 'error'); }
@@ -1752,30 +1929,304 @@ async function createSnsUi() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
+function renderStepProgressHtml(job) {
+  if (!job) return '';
+  const pct = job.totalSteps > 0 ? Math.round((job.completedCount / job.totalSteps) * 100) : 0;
+  const barCls = job.status === 'failed' ? 'step-progress-fill failed' : 'step-progress-fill';
+  return '<div class="card">' +
+    '<h3><span>' + esc(job.title) + '</span><span class="row-actions">' + badge(job.status) + '<strong>' + esc(job.summaryText) + '</strong></span></h3>' +
+    (job.error ? '<p style="color:#fca5a5;margin:4px 0;">Error: ' + esc(job.error) + '</p>' : '') +
+    '<div class="step-progress-bar"><div class="' + barCls + '" style="width:' + pct + '%;"></div></div>' +
+    '<div class="step-list">' +
+      job.steps.map((s) =>
+        '<div class="step-item">' +
+          '<div style="display:flex;justify-content:space-between;gap:6px;"><strong>Step ' + s.index + '/' + s.total + ': ' + esc(s.name) + '</strong>' + badge(s.status) + '</div>' +
+          (s.detail ? '<div class="muted">' + esc(s.detail) + (s.durationMs !== undefined ? ' (' + s.durationMs + 'ms)' : '') + '</div>' : (s.durationMs !== undefined ? '<div class="muted">' + s.durationMs + 'ms</div>' : '')) +
+          (s.error ? '<div style="color:#fca5a5;font-size:11px;">' + esc(s.error) + '</div>' : '') +
+        '</div>'
+      ).join('') +
+    '</div>' +
+  '</div>';
+}
+
+function formatLogLineHtml(entry) {
+  const lvl = String(entry.level || 'info').toLowerCase();
+  const time = String(entry.timestamp || '').slice(11, 23);
+  const progress = entry.data && entry.data.progress ? ' [' + esc(entry.data.progress) + ']' : '';
+  return '<div class="log-line log-lvl-' + esc(lvl) + '">[' + esc(time) + '] ' + esc(lvl.toUpperCase()) + progress + ' ' + esc(entry.message) + '</div>';
+}
+
+function ingestServerLogs(entries, meta) {
+  for (const e of entries) {
+    if (!state.logs.some((x) => x.seq === e.seq)) {
+      state.logs.push(e);
+      if (e.seq > state.latestLogSeq) state.latestLogSeq = e.seq;
+    }
+  }
+  if (state.logs.length > 500) {
+    state.logs = state.logs.slice(-500);
+  }
+  if (meta) {
+    if (meta.level) state.logMeta.level = meta.level;
+    if (meta.consoleLogging !== undefined) state.logMeta.consoleLogging = meta.consoleLogging;
+    if (meta.logFilePath) state.logMeta.logFilePath = meta.logFilePath;
+  }
+  const pill = document.getElementById('log-count-pill');
+  if (pill) pill.textContent = String(state.logs.length);
+  renderLogDrawerLines();
+  if (state.page === 'server-logs') renderFullServerLogsTable();
+}
+
+function upsertJobSnapshot(job) {
+  if (!job || !job.jobId) return;
+  const idx = state.jobs.findIndex((j) => j.jobId === job.jobId);
+  if (idx >= 0) state.jobs[idx] = job;
+  else state.jobs.unshift(job);
+  if (state.jobs.length > 30) state.jobs = state.jobs.slice(0, 30);
+
+  const pill = document.getElementById('active-job-pill');
+  const latest = state.jobs[0];
+  if (pill && latest) {
+    pill.style.display = 'inline-block';
+    pill.className = 'badge ' + (latest.status === 'failed' ? 'err' : latest.status === 'completed' ? 'ok' : 'warn-b');
+    pill.textContent = latest.title + ': ' + latest.summaryText;
+  }
+  const drawerBadge = document.getElementById('drawer-job-badge');
+  if (drawerBadge && latest) {
+    drawerBadge.className = 'badge ' + (latest.status === 'failed' ? 'err' : latest.status === 'completed' ? 'ok' : 'warn-b');
+    drawerBadge.textContent = latest.summaryText;
+  }
+  const drawerJob = document.getElementById('drawer-active-job');
+  if (drawerJob && latest) {
+    drawerJob.innerHTML = '<div style="padding:6px 16px;border-bottom:1px solid var(--border);font-size:12px;"><strong>' + esc(latest.title) + '</strong> — ' + esc(latest.summaryText) + (latest.currentStepName ? ' (' + esc(latest.currentStepName) + ')' : '') + '</div>';
+  }
+  if (state.activeJobId === job.jobId && state.activeJobTargetId) {
+    const target = document.getElementById(state.activeJobTargetId);
+    if (target) target.innerHTML = renderStepProgressHtml(job);
+  }
+  if (state.page === 'server-logs') renderFullJobsSection();
+}
+
+function renderLogDrawerLines() {
+  const box = document.getElementById('drawer-log-lines');
+  if (!box) return;
+  const minLvl = (document.getElementById('drawer-level-filter')?.value) || 'all';
+  const q = ((document.getElementById('drawer-search')?.value) || '').trim().toLowerCase();
+  const rank = { debug: 10, info: 20, warn: 30, error: 40, fatal: 50 };
+  const minRank = minLvl === 'all' ? 0 : (rank[minLvl] || 0);
+  const filtered = state.logs.filter((e) => {
+    if ((rank[e.level] || 20) < minRank) return false;
+    if (q && !(String(e.message) + ' ' + JSON.stringify(e.data || {})).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  box.innerHTML = filtered.slice(-150).map(formatLogLineHtml).join('') || '<div class="muted">No matching server logs yet.</div>';
+  if (document.getElementById('drawer-autoscroll')?.checked) {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+function toggleLogDrawer(forceOpen) {
+  const el = document.getElementById('live-log-drawer');
+  if (!el) return;
+  state.logDrawerOpen = typeof forceOpen === 'boolean' ? forceOpen : !state.logDrawerOpen;
+  el.classList.toggle('open', state.logDrawerOpen);
+  if (state.logDrawerOpen) renderLogDrawerLines();
+}
+
+async function refreshLogsNow() {
+  try {
+    const [logsRes, jobsRes] = await Promise.all([
+      api('/api/server-logs?limit=200'),
+      api('/api/jobs?limit=20'),
+    ]);
+    ingestServerLogs(logsRes.entries || [], logsRes);
+    for (const j of (jobsRes.jobs || []).reverse()) upsertJobSnapshot(j);
+  } catch {}
+}
+
+async function clearServerLogsUi() {
+  try {
+    await api('/api/server-logs', { method: 'DELETE' });
+    state.logs = [];
+    renderLogDrawerLines();
+    if (state.page === 'server-logs') renderFullServerLogsTable();
+    toast('Cleared live server log buffer.', 'info');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function connectLiveLogStream() {
+  refreshLogsNow();
+  if (typeof EventSource === 'undefined') {
+    setInterval(refreshLogsNow, 3000);
+    return;
+  }
+  try {
+    if (state.logStream) state.logStream.close();
+    const es = new EventSource('/api/logs/stream');
+    state.logStream = es;
+    es.addEventListener('snapshot', (ev) => {
+      const data = JSON.parse(ev.data);
+      ingestServerLogs(data.entries || [], data);
+      for (const j of (data.jobs || []).reverse()) upsertJobSnapshot(j);
+    });
+    es.addEventListener('log', (ev) => {
+      const entry = JSON.parse(ev.data);
+      ingestServerLogs([entry]);
+    });
+    es.addEventListener('job', (ev) => {
+      const job = JSON.parse(ev.data);
+      upsertJobSnapshot(job);
+    });
+    es.onerror = () => {
+      // Browser auto-reconnects EventSource; also keep lightweight fallback sync
+    };
+  } catch {
+    setInterval(refreshLogsNow, 3000);
+  }
+}
+
+async function viewServerLogsAndJobs(main) {
+  await refreshLogsNow();
+  const hist = await api('/api/history?limit=50').catch(() => ({ records: [] }));
+  window._lastHistRecords = hist.records || [];
+
+  main.innerHTML =
+    '<div class="card"><h3><span>Live Server Logs &amp; Log Configuration</span><span class="muted">File: ' + esc(state.logMeta.logFilePath || 'aws-infra-manager.log') + '</span></h3>' +
+      '<div class="form-grid">' +
+        '<div class="field"><label>Server Log Level (live anytime)</label><select id="srv-log-lvl"><option value="debug">debug (all details)</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select></div>' +
+        '<div class="field"><label>Stream to Server Console (stdout)</label><select id="srv-log-console"><option value="true">Enabled</option><option value="false">Disabled</option></select></div>' +
+        '<div class="field"><label>Filter View by Level</label><select id="srv-view-lvl" onchange="renderFullServerLogsTable()"><option value="all">All Levels</option><option value="debug">debug+</option><option value="info">info+</option><option value="warn">warn+</option><option value="error">error only</option></select></div>' +
+        '<div class="field"><label>Filter Text</label><input id="srv-view-q" placeholder="Search logs..." oninput="renderFullServerLogsTable()" /></div>' +
+      '</div>' +
+      '<div class="row-actions">' +
+        '<button class="primary" onclick="saveServerLogConfigUi()">Apply Log Config Live</button>' +
+        '<button onclick="refreshLogsNow()">Refresh Logs &amp; Jobs</button>' +
+        '<button onclick="toggleLogDrawer(true)">Open Persistent Bottom Drawer</button>' +
+        '<button onclick="clearServerLogsUi()">Clear Live Buffer</button>' +
+      '</div>' +
+    '</div>' +
+    '<div id="full-jobs-box"></div>' +
+    '<div class="card"><h3>Server Log Stream (Redacted)</h3><div id="full-logs-box" class="log-drawer-body" style="max-height:360px;background:#050811;border:1px solid var(--border);border-radius:8px;"></div></div>' +
+    tableHtml('Persistent Operation Audit History', ['Time', 'Account', 'Region', 'Type', 'Resource', 'Operation', 'Status', 'Error / Details'],
+      window._lastHistRecords.map((r) => [esc(r.timestamp.slice(0, 19).replace('T', ' ')), esc(r.accountId), esc(r.region), esc(r.resourceType), esc(r.resourceId), esc(r.operation), badge(r.status), esc(r.errorDetails || '-')])
+    );
+
+  document.getElementById('srv-log-lvl').value = state.logMeta.level || 'info';
+  document.getElementById('srv-log-console').value = String(state.logMeta.consoleLogging !== false);
+  renderFullJobsSection();
+  renderFullServerLogsTable();
+}
+
+function renderFullJobsSection() {
+  const box = document.getElementById('full-jobs-box');
+  if (!box) return;
+  box.innerHTML = state.jobs.length
+    ? state.jobs.map(renderStepProgressHtml).join('')
+    : '<div class="card"><span class="muted">No multi-step jobs run in this server session yet.</span></div>';
+}
+
+function renderFullServerLogsTable() {
+  const box = document.getElementById('full-logs-box');
+  if (!box) return;
+  const minLvl = (document.getElementById('srv-view-lvl')?.value) || 'all';
+  const q = ((document.getElementById('srv-view-q')?.value) || '').trim().toLowerCase();
+  const rank = { debug: 10, info: 20, warn: 30, error: 40, fatal: 50 };
+  const minRank = minLvl === 'all' ? 0 : (rank[minLvl] || 0);
+  const filtered = state.logs.filter((e) => {
+    if ((rank[e.level] || 20) < minRank) return false;
+    if (q && !(String(e.message) + ' ' + JSON.stringify(e.data || {})).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  box.innerHTML = filtered.slice(-300).map(formatLogLineHtml).join('') || '<div class="muted">No logs recorded yet.</div>';
+  box.scrollTop = box.scrollHeight;
+}
+
+async function saveServerLogConfigUi() {
+  try {
+    const logLevel = document.getElementById('srv-log-lvl').value;
+    const consoleLogging = document.getElementById('srv-log-console').value === 'true';
+    await api('/api/settings', { method: 'POST', body: JSON.stringify({ logLevel, consoleLogging }) });
+    state.logMeta.level = logLevel;
+    state.logMeta.consoleLogging = consoleLogging;
+    toast('Updated live server logging (' + logLevel + ', console=' + consoleLogging + ')', 'success');
+    await refreshLogsNow();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
 async function viewHistorySettings(main) {
-  const [hist, shared, settings, profiles] = await Promise.all([
+  const [hist, shared, settings, profiles, regRes] = await Promise.all([
     api('/api/history?limit=50'),
     api('/api/shared-resources'),
     api('/api/settings'),
     api('/api/profiles'),
+    api('/api/regions').catch(() => ({ regions: ['us-east-1', 'ap-south-1', 'us-west-2', 'eu-west-1', 'ap-southeast-1'] })),
   ]);
+  const s = settings.settings;
+  const bg = s.blueGreenDefaults || {};
+  const rf = s.reactFrontendDefaults || {};
   main.innerHTML =
     '<div class="grid-2">' +
-      '<div class="card"><h3>AWS Profile & Account Switcher</h3>' +
+      '<div class="card"><h3>AWS Profile &amp; Account Switcher</h3>' +
         '<div class="form-grid"><div class="field"><label>Available Local Profiles</label><select id="prof-sel">' + profiles.profiles.map((p) => '<option value="' + esc(p.name) + '"' + (p.name === profiles.currentProfile ? ' selected' : '') + '>' + esc(p.name + (p.isSso ? ' (SSO)' : '')) + '</option>').join('') + '</select></div></div>' +
         '<button class="warn" onclick="switchProfileUi()">Switch Profile (Explicit Account Confirmation)</button>' +
       '</div>' +
-      '<div class="card"><h3>Settings (' + esc(settings.configDir) + ')</h3>' +
-        '<p class="muted">Cost Estimates: <strong>' + settings.settings.showCostEstimates + '</strong> | Default Env: <strong>' + esc(settings.settings.defaultEnvironment) + '</strong></p>' +
-        '<button onclick="toggleCostSetting(' + (!settings.settings.showCostEstimates) + ')">Toggle Cost Estimates</button>' +
+      '<div class="card"><h3>Configurable Runtime Settings (' + esc(settings.configDir) + ')</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>Default AWS Region</label><select id="cfg-region">' + regRes.regions.map((r) => '<option value="' + esc(r) + '"' + (r === s.defaultRegion ? ' selected' : '') + '>' + esc(r) + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>Default Environment</label><select id="cfg-env"><option value="development">development</option><option value="staging">staging</option><option value="production">production</option><option value="sandbox">sandbox</option></select></div>' +
+          '<div class="field"><label>Server Log Level</label><select id="cfg-log-lvl"><option value="debug">debug</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select></div>' +
+          '<div class="field"><label>Console Stdout Logs</label><select id="cfg-console-log"><option value="true">Enabled</option><option value="false">Disabled</option></select></div>' +
+          '<div class="field"><label>Show Cost Estimates</label><select id="cfg-costs"><option value="true">Enabled</option><option value="false">Disabled</option></select></div>' +
+          '<div class="field"><label>Confirm Account Before Delete</label><select id="cfg-confirm-del"><option value="true">Required</option><option value="false">Disabled</option></select></div>' +
+          '<div class="field"><label>Polling Interval (ms)</label><input id="cfg-poll-ms" type="number" value="' + esc(s.pollingIntervalMs) + '" /></div>' +
+          '<div class="field"><label>Default Shared ALB Name</label><input id="cfg-bg-alb" value="' + esc(bg.preferredAlbName || 'shared-app-lb') + '" /></div>' +
+          '<div class="field"><label>Default Blue / Green / Container Ports</label><div class="row-actions"><input id="cfg-bg-blue" type="number" value="' + esc(bg.bluePort || 5001) + '" style="width:76px;" /><input id="cfg-bg-green" type="number" value="' + esc(bg.greenPort || 5002) + '" style="width:76px;" /><input id="cfg-bg-cont" type="number" value="' + esc(bg.containerPort || 80) + '" style="width:76px;" /></div></div>' +
+          '<div class="field"><label>Default Frontend Cert Mode</label><select id="cfg-rf-cert"><option value="none">No Custom Cert</option><option value="existing-us-east-1">Existing us-east-1 ACM</option><option value="request-us-east-1">Request us-east-1 ACM</option></select></div>' +
+        '</div>' +
+        '<div class="row-actions"><button class="primary" onclick="saveAllSettingsUi()">Save All Configuration Anytime</button><button data-page="server-logs" onclick="goPage(this.dataset.page)">Open Full Server Logs</button></div>' +
       '</div>' +
     '</div>' +
     tableHtml('Shared Infrastructure Registry', ['Type', 'Resource ID', 'Region', 'Dependents'],
-      shared.sharedResources.map((s) => [esc(s.type), esc(s.resourceId), esc(s.region), esc((s.dependents || []).join(', ') || 'none')])
+      shared.sharedResources.map((x) => [esc(x.type), esc(x.resourceId), esc(x.region), esc((x.dependents || []).join(', ') || 'none')])
     ) +
-    tableHtml('Operation Audit History (Secrets Redacted)', ['Time', 'Account', 'Region', 'Type', 'Resource', 'Operation', 'Status'],
-      hist.records.map((r) => [esc(r.timestamp.slice(0, 19).replace('T', ' ')), esc(r.accountId), esc(r.region), esc(r.resourceType), esc(r.resourceId), esc(r.operation), badge(r.status)])
+    tableHtml('Operation Audit History (Secrets Redacted)', ['Time', 'Account', 'Region', 'Type', 'Resource', 'Operation', 'Status', 'Error'],
+      hist.records.map((r) => [esc(r.timestamp.slice(0, 19).replace('T', ' ')), esc(r.accountId), esc(r.region), esc(r.resourceType), esc(r.resourceId), esc(r.operation), badge(r.status), esc(r.errorDetails || '-')])
     );
+
+  document.getElementById('cfg-env').value = s.defaultEnvironment || 'development';
+  document.getElementById('cfg-log-lvl').value = s.logLevel || 'info';
+  document.getElementById('cfg-console-log').value = String(s.consoleLogging !== false);
+  document.getElementById('cfg-costs').value = String(s.showCostEstimates !== false);
+  document.getElementById('cfg-confirm-del').value = String(s.confirmAccountBeforeDestructive !== false);
+  document.getElementById('cfg-rf-cert').value = rf.certificateMode || 'none';
+}
+
+async function saveAllSettingsUi() {
+  try {
+    await api('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        defaultRegion: document.getElementById('cfg-region').value,
+        defaultEnvironment: document.getElementById('cfg-env').value,
+        logLevel: document.getElementById('cfg-log-lvl').value,
+        consoleLogging: document.getElementById('cfg-console-log').value === 'true',
+        showCostEstimates: document.getElementById('cfg-costs').value === 'true',
+        confirmAccountBeforeDestructive: document.getElementById('cfg-confirm-del').value === 'true',
+        pollingIntervalMs: Number(document.getElementById('cfg-poll-ms').value),
+        blueGreenDefaults: {
+          preferredAlbName: document.getElementById('cfg-bg-alb').value.trim() || 'shared-app-lb',
+          bluePort: Number(document.getElementById('cfg-bg-blue').value),
+          greenPort: Number(document.getElementById('cfg-bg-green').value),
+          containerPort: Number(document.getElementById('cfg-bg-cont').value),
+        },
+        reactFrontendDefaults: {
+          certificateMode: document.getElementById('cfg-rf-cert').value,
+        },
+      }),
+    });
+    toast('All runtime settings & logging config saved!', 'success');
+    await refreshLogsNow();
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 async function switchProfileUi() {
@@ -1789,14 +2240,9 @@ async function switchProfileUi() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
-async function toggleCostSetting(nextVal) {
-  await api('/api/settings', { method: 'POST', body: JSON.stringify({ showCostEstimates: nextVal }) });
-  toast('Updated settings.', 'success');
-  await renderPage();
-}
-
 window.addEventListener('DOMContentLoaded', () => {
   renderSidebar();
+  connectLiveLogStream();
   document.getElementById('search-box').addEventListener('input', (e) => {
     state.search = e.target.value;
     renderPage();
