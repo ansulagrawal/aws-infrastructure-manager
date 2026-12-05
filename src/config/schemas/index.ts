@@ -18,8 +18,25 @@ export const settingsSchema = z.object({
   showCostEstimates: z.boolean().default(true),
   preferCloudFormationForStacks: z.boolean().default(true),
   logLevel: z.enum(['fatal', 'error', 'warn', 'info', 'debug']).default('info'),
+  consoleLogging: z.boolean().default(true),
   pollingIntervalMs: z.number().int().min(1000).max(60000).default(5000),
   pollingTimeoutMs: z.number().int().min(30000).max(3600000).default(900000),
+  blueGreenDefaults: z
+    .object({
+      preferredAlbName: z.string().default('shared-app-lb'),
+      bluePort: z.number().int().min(1).max(65535).default(5001),
+      greenPort: z.number().int().min(1).max(65535).default(5002),
+      containerPort: z.number().int().min(1).max(65535).default(80),
+      healthCheckPath: z.string().default('/health'),
+    })
+    .default({}),
+  reactFrontendDefaults: z
+    .object({
+      region: awsRegionSchema.default('ap-south-1'),
+      spaRoutingFallback: z.boolean().default(true),
+      certificateMode: z.enum(['none', 'existing-us-east-1', 'request-us-east-1']).default('none'),
+    })
+    .default({}),
 });
 
 export type AppSettings = z.infer<typeof settingsSchema>;
