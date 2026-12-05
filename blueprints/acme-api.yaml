@@ -1,0 +1,71 @@
+application:
+  name: acme-api
+  environment: production
+  region: ap-south-1
+  description: Production containerized financial API with private RDS and S3 storage
+
+network:
+  useExistingVpc: false
+  vpcCidr: 10.20.0.0/16
+  preset: highly-available
+  alb:
+    enabled: true
+    useExisting: false
+    type: application
+    scheme: internet-facing
+    listeners:
+      - port: 80
+        protocol: HTTP
+        action: redirect-https
+      - port: 443
+        protocol: HTTPS
+        action: forward
+    domain:
+      enabled: true
+      hostname: api.example.com
+
+compute:
+  type: ecs-fargate
+  useExistingCluster: false
+  image:
+    repository: acme-api
+    tag: latest
+    useExistingEcr: false
+  cpu: 512
+  memory: 1024
+  desiredCount: 2
+  containerPort: 3000
+  healthCheckPath: /health
+  environmentVariables:
+    NODE_ENV: production
+  secretReferences: {}
+
+database:
+  enabled: true
+  useExisting: false
+  engine: postgres
+  instanceClass: db.t4g.medium
+  allocatedStorageGb: 20
+  databaseName: appdb
+  masterUsername: appadmin
+  publiclyAccessible: false
+  multiAz: true
+  encryption: true
+  backupRetention: 7
+  deletionProtection: true
+  useSecretsManager: true
+
+storage:
+  enabled: true
+  useExisting: false
+  bucketName: acme-api-assets-example
+  versioning: true
+  encryption: AES256
+
+security:
+  publicAccess: false
+  useSecretsManager: true
+
+deployment:
+  automaticRollback: true
+  orchestration: cloudformation

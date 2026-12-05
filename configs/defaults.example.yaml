@@ -1,0 +1,17 @@
+tags:
+  ManagedBy: aws-infrastructure-manager
+vpcCidr: 10.0.0.0/16
+s3:
+  versioning: true
+  encryption: AES256
+  blockPublicAccess: true
+rds:
+  publiclyAccessible: false
+  storageEncrypted: true
+  backupRetentionPeriod: 7
+  deletionProtection: true
+ecs:
+  cpu: 512
+  memory: 1024
+  desiredCount: 2
+  logRetentionDays: 30
