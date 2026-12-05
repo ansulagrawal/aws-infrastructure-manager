@@ -146,8 +146,8 @@ export async function runLiveOverviewWizard(ctx: AppContext): Promise<void> {
       options: [
         { value: 'refresh', label: 'Refresh Live Status' },
         activeDashboard
-          ? { value: 'stop-web', label: `Stop Local Web Dashboard (${activeDashboard.url})` }
-          : { value: 'start-web', label: 'Open Optional Read-Only Web Dashboard (http://127.0.0.1:4310)' },
+          ? { value: 'stop-web', label: `Stop Local Web Control Plane (${activeDashboard.url})` }
+          : { value: 'start-web', label: 'Launch Full Local Web Control Plane (http://127.0.0.1:4310)' },
         { value: 'back', label: 'Back to Main Menu' },
       ],
     });
@@ -156,7 +156,7 @@ export async function runLiveOverviewWizard(ctx: AppContext): Promise<void> {
     if (next === 'refresh') continue;
     if (next === 'start-web') {
       const ok = await promptConfirm(
-        'Start optional read-only local web dashboard on http://127.0.0.1:4310?',
+        'Start full local Web Control Plane on http://127.0.0.1:4310?',
         true,
       );
       if (ok) {
@@ -164,8 +164,10 @@ export async function runLiveOverviewWizard(ctx: AppContext): Promise<void> {
           session: ctx.session,
           clients: ctx.clients,
           configManager: ctx.configManager,
+          blueprintManager: ctx.blueprintManager,
+          logger: ctx.logger,
         });
-        showSuccess(`Read-only web dashboard running at ${activeDashboard.url}`);
+        showSuccess(`Local Web Control Plane running at ${activeDashboard.url}`);
       }
     } else if (next === 'stop-web' && activeDashboard) {
       await activeDashboard.stop();

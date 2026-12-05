@@ -1,0 +1,1042 @@
+export function renderDashboardClientScript(): string {
+  return `
+const state = {
+  page: 'overview',
+  overview: null,
+  search: '',
+  pendingConfirm: null,
+};
+
+const NAV_ITEMS = [
+  { group: 'Monitor & Deploy' },
+  { id: 'overview', label: 'Live Overview' },
+  { id: 'deploy', label: 'Deploy & Blueprints' },
+  { id: 'discovery', label: 'Discovery & Import' },
+  { id: 'reconcile', label: 'Update & Reconcile' },
+  { id: 'delete', label: 'Safe Deletion Center' },
+  { group: 'Core Infrastructure' },
+  { id: 's3-iam', label: 'S3 & IAM Policies' },
+  { id: 'networking', label: 'VPC & Security Groups' },
+  { id: 'ec2', label: 'EC2 Instances' },
+  { id: 'rds', label: 'RDS & ECS Wiring' },
+  { id: 'containers', label: 'ECS Fargate & ECR' },
+  { id: 'alb-dns', label: 'ALB, Domains & SSL' },
+  { group: 'Serverless & Ops' },
+  { id: 'serverless', label: 'Lambda, Logs, Secrets, SQS, CDN' },
+  { id: 'history-settings', label: 'History & Settings' },
+];
+
+function esc(v) {
+  return String(v ?? '-').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+function badge(s) {
+  const v = String(s || '').toLowerCase();
+  const cls = ['running','active','available','issued','succeeded','deployed','create_complete','update_complete'].includes(v)
+    ? 'ok'
+    : ['failed','terminated','stopped','rollback','cancelled','missing'].some((k) => v.includes(k))
+      ? 'err'
+      : 'warn-b';
+  return '<span class="badge ' + cls + '">' + esc(s) + '</span>';
+}
+
+function toast(msg, kind = 'info') {
+  const box = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 5500);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || ('Request failed: ' + res.status));
+  }
+  return data;
+}
+
+function openDestructiveModal({ title, summary, expectedText, onConfirm }) {
+  const acct = state.overview?.session?.accountId || '';
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-summary').textContent = summary + ' | Active AWS Account: ' + acct;
+  document.getElementById('modal-account').value = acct;
+  document.getElementById('modal-confirm-text').placeholder = 'Type: ' + expectedText;
+  document.getElementById('modal-confirm-text').value = '';
+  state.pendingConfirm = { expectedText, onConfirm };
+  document.getElementById('confirm-modal').classList.add('open');
+}
+
+function closeDestructiveModal() {
+  document.getElementById('confirm-modal').classList.remove('open');
+  state.pendingConfirm = null;
+}
+
+function renderSidebar() {
+  document.getElementById('sidebar').innerHTML =
+    '<div class="brand-box"><h1>AWS INFRA MANAGER</h1><p>Local Full-Stack Control Plane</p></div>' +
+    NAV_ITEMS.map((item) => {
+      if (item.group) return '<div class="nav-group">' + esc(item.group) + '</div>';
+      return '<button class="nav-btn ' + (state.page === item.id ? 'active' : '') + '" onclick="goPage(\\'' + item.id + '\\')">' + esc(item.label) + '</button>';
+    }).join('');
+}
+
+function tableHtml(title, headers, rows, rightControls = '') {
+  const q = state.search.trim().toLowerCase();
+  const filtered = q ? rows.filter((r) => r.some((c) => String(c).toLowerCase().includes(q))) : rows;
+  const body = filtered.length
+    ? filtered.map((r) => '<tr>' + r.map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('')
+    : '<tr><td colspan="' + headers.length + '" class="muted">No items</td></tr>';
+  return '<div class="card"><h3><span>' + esc(title) + ' (' + filtered.length + ')</span><div>' + rightControls + '</div></h3>' +
+    '<table><thead><tr>' + headers.map((h) => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+}
+
+async function loadOverview() {
+  state.overview = await api('/api/overview');
+  const s = state.overview.session;
+  document.getElementById('session-meta').innerHTML =
+    'Account: <strong>' + esc(s.accountId) + '</strong> | Profile: <strong>' + esc(s.profileName || 'default-chain') +
+    '</strong> | Region: <strong>' + esc(s.region) + '</strong> | ' + esc(s.arn);
+  const regData = await api('/api/regions').catch(() => ({ regions: [{ code: s.region, name: s.region }] }));
+  const sel = document.getElementById('region-select');
+  sel.innerHTML = regData.regions.map((r) => '<option value="' + esc(r.code) + '"' + (r.code === s.region ? ' selected' : '') + '>' + esc(r.code) + '</option>').join('');
+}
+
+async function goPage(pageId) {
+  state.page = pageId;
+  renderSidebar();
+  await renderPage();
+}
+
+async function renderPage() {
+  const main = document.getElementById('main-view');
+  main.innerHTML = '<div class="card"><span class="muted">Loading ' + esc(state.page) + '...</span></div>';
+  try {
+    if (!state.overview) await loadOverview();
+    switch (state.page) {
+      case 'overview': return await viewOverview(main);
+      case 'deploy': return await viewDeployAndBlueprints(main);
+      case 'discovery': return await viewDiscovery(main);
+      case 'reconcile': return await viewReconcile(main);
+      case 'delete': return await viewSafeDeletion(main);
+      case 's3-iam': return await viewS3AndIam(main);
+      case 'networking': return await viewNetworking(main);
+      case 'ec2': return await viewEc2(main);
+      case 'rds': return await viewRds(main);
+      case 'containers': return await viewContainers(main);
+      case 'alb-dns': return await viewAlbDomainsSsl(main);
+      case 'serverless': return await viewServerlessOps(main);
+      case 'history-settings': return await viewHistorySettings(main);
+    }
+  } catch (err) {
+    main.innerHTML = '<div class="card"><h3 style="color:#fca5a5;">Error</h3><p>' + esc(err.message) + '</p></div>';
+    toast(err.message, 'error');
+  }
+}
+
+async function viewOverview(main) {
+  await loadOverview();
+  const d = state.overview;
+  const sm = d.summary;
+  const kpis = [
+    ['Running EC2', sm.runningEc2Count + ' / ' + sm.totalEc2Count, 'running / total'],
+    ['ECS Services', sm.ecsServicesCount, sm.ecsClustersCount + ' cluster(s), ' + sm.ecsRunningTasksCount + ' tasks'],
+    ['Lambda', sm.lambdaFunctionsCount, d.session.region],
+    ['RDS Databases', sm.rdsInstancesCount, d.session.region],
+    ['ALBs / CloudFront', sm.albCount + ' / ' + sm.cloudFrontDistributionsCount, 'L7 / CDN'],
+    ['SQS / SNS', sm.sqsQueuesCount + ' / ' + sm.snsTopicsCount, 'queues / topics'],
+    ['S3 / VPCs', sm.s3BucketsCount + ' / ' + sm.vpcsCount, 'buckets / networks'],
+    ['CFN Stacks', sm.managedStacksCount, sm.localDeploymentsCount + ' local manifests'],
+  ];
+  main.innerHTML =
+    '<div class="kpis">' + kpis.map(([l, v, sub]) => '<div class="kpi"><div class="label">' + esc(l) + '</div><div class="value">' + esc(v) + '</div><div class="sub">' + esc(sub) + '</div></div>').join('') + '</div>' +
+    tableHtml('ECS Fargate Services', ['Cluster', 'Service', 'Status', 'Running/Desired', 'Task Def'],
+      d.ecsServices.map((x) => [esc(x.clusterName), esc(x.serviceName), badge(x.status), esc(x.runningCount + '/' + x.desiredCount), esc(x.taskDefinition)])
+    ) +
+    tableHtml('EC2 Instances', ['ID', 'Name', 'Type', 'State', 'Private IP', 'Public IP'],
+      d.ec2Instances.map((x) => [esc(x.instanceId), esc(x.name), esc(x.instanceType), badge(x.state), esc(x.privateIp), esc(x.publicIp)])
+    ) +
+    tableHtml('RDS Databases', ['Identifier', 'Engine', 'Class', 'Status', 'Endpoint', 'Public'],
+      d.rdsDatabases.map((x) => [esc(x.identifier), esc(x.engine + ' ' + x.engineVersion), esc(x.instanceClass), badge(x.status), esc(x.endpoint), x.publiclyAccessible ? badge('YES') : 'No'])
+    ) +
+    tableHtml('Application Load Balancers & Target Health', ['Name', 'Scheme', 'State', 'DNS', 'Targets'],
+      d.loadBalancers.map((lb) => [esc(lb.name), esc(lb.scheme), badge(lb.state), esc(lb.dnsName), lb.targetGroups.map((t) => esc(t.name + ' (' + t.healthyCount + '/' + t.totalTargets + ')')).join(', ') || '-'])
+    );
+}
+
+async function viewDeployAndBlueprints(main) {
+  const [bpList, vpcsRes, clustersRes, certsRes, zonesRes] = await Promise.all([
+    api('/api/blueprints'),
+    api('/api/networking/vpcs').catch(() => ({ vpcs: [] })),
+    api('/api/ecs/clusters').catch(() => ({ clusters: [] })),
+    api('/api/acm/certificates').catch(() => ({ certificates: [] })),
+    api('/api/route53/zones').catch(() => ({ zones: [] })),
+  ]);
+
+  const defaultBp = {
+    application: { name: 'my-api', environment: 'staging', region: state.overview.session.region },
+    network: {
+      useExistingVpc: false,
+      preset: 'simple',
+      alb: { enabled: true, scheme: 'internet-facing', listeners: [{ port: 80, protocol: 'HTTP', action: 'forward' }] },
+    },
+    compute: {
+      type: 'ecs-fargate',
+      useExistingCluster: false,
+      image: { repository: 'my-api', tag: 'latest', useExistingEcr: false },
+      cpu: 512,
+      memory: 1024,
+      desiredCount: 1,
+      containerPort: 3000,
+      healthCheckPath: '/health',
+    },
+    database: { enabled: false, engine: 'postgres', instanceClass: 'db.t4g.micro', publiclyAccessible: false, encryption: true, backupRetention: 7, deletionProtection: false },
+    storage: { enabled: false, versioning: true, encryption: 'AES256' },
+  };
+
+  main.innerHTML =
+    '<div class="card"><h3><span>Complete Application Deployment & Blueprint Studio</span><span class="muted">CloudFormation Change Set + Dependency Graph + Cost Report</span></h3>' +
+    '<div class="form-grid">' +
+      '<div class="field"><label>Load Saved Blueprint</label><select id="bp-select"><option value="">-- New / Custom --</option>' + bpList.blueprints.map((n) => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label>Reuse Existing VPC (optional)</label><select id="bp-vpc"><option value="">Create New VPC</option>' + vpcsRes.vpcs.map((v) => '<option value="' + esc(v.vpcId) + '">' + esc(v.vpcId + ' (' + (v.name || v.cidrBlock) + ')') + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label>Reuse ECS Cluster (optional)</label><select id="bp-cluster"><option value="">Create New Cluster</option>' + clustersRes.clusters.map((c) => '<option value="' + esc(c.clusterName) + '">' + esc(c.clusterName) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label>ISSUED ACM Certificate (optional)</label><select id="bp-cert"><option value="">None (HTTP :80)</option>' + certsRes.certificates.filter((c) => c.Status === 'ISSUED').map((c) => '<option value="' + esc(c.CertificateArn) + '">' + esc(c.DomainName) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label>Route 53 Zone (optional)</label><select id="bp-zone"><option value="">None / External DNS</option>' + zonesRes.zones.map((z) => '<option value="' + esc(z.Id) + '">' + esc(z.Name) + '</option>').join('') + '</select></div>' +
+    '</div>' +
+    '<div class="field"><label>Blueprint JSON / Configuration (No plaintext secrets)</label><textarea id="bp-json" rows="16">' + esc(JSON.stringify(defaultBp, null, 2)) + '</textarea></div>' +
+    '<div class="row-actions" style="margin-top:10px;">' +
+      '<button onclick="validateBlueprintUi()">1. Validate + Dependency Graph + Cost Estimate</button>' +
+      '<button onclick="saveBlueprintUi()">Save Blueprint</button>' +
+      '<button class="warn" onclick="previewChangeSetUi()">2. Preview CloudFormation Change Set</button>' +
+      '<button class="primary" onclick="deployBlueprintUi()">3. Execute Deployment Stack</button>' +
+    '</div></div>' +
+    '<div id="bp-output"></div>';
+
+  document.getElementById('bp-select').onchange = async (e) => {
+    if (!e.target.value) return;
+    const loaded = await api('/api/blueprints/' + encodeURIComponent(e.target.value));
+    document.getElementById('bp-json').value = JSON.stringify(loaded.blueprint, null, 2);
+  };
+}
+
+function getBlueprintPayload() {
+  const bp = JSON.parse(document.getElementById('bp-json').value);
+  const vpcId = document.getElementById('bp-vpc').value;
+  const cluster = document.getElementById('bp-cluster').value;
+  const certArn = document.getElementById('bp-cert').value;
+  const zoneId = document.getElementById('bp-zone').value;
+  if (vpcId) { bp.network.useExistingVpc = true; bp.network.vpcId = vpcId; }
+  if (cluster) { bp.compute.useExistingCluster = true; bp.compute.clusterName = cluster; }
+  const existing = {
+    ...(vpcId ? { vpcId } : {}),
+    ...(cluster ? { ecsClusterName: cluster } : {}),
+    ...(certArn ? { acmCertificateArn: certArn } : {}),
+    ...(zoneId ? { hostedZoneId: zoneId } : {}),
+  };
+  return { bp, existing };
+}
+
+async function validateBlueprintUi() {
+  try {
+    const { bp, existing } = getBlueprintPayload();
+    const res = await api('/api/blueprints/validate', {
+      method: 'POST',
+      body: JSON.stringify({ blueprint: bp, existing }),
+    });
+    document.getElementById('bp-output').innerHTML =
+      '<div class="grid-2">' +
+        '<div class="card"><h3>Dependency Creation Plan</h3><pre class="codebox">' + esc(res.dependencyPlanText) + '</pre></div>' +
+        '<div class="card"><h3>Cost Estimate & Warnings</h3>' +
+          '<p>Known Subtotal: <strong>$' + res.costReport.totalKnownMonthlyUsd.toFixed(2) + '/mo</strong></p>' +
+          res.costReport.items.map((i) => '<div class="muted">• ' + esc(i.component) + ': ' + (i.estimatedMonthlyUsd !== null ? '$' + i.estimatedMonthlyUsd.toFixed(2) : 'N/A') + ' (' + esc(i.note) + ')</div>').join('') +
+          res.costReport.costWarnings.map((w) => '<div style="color:#fde047;font-size:12px;margin-top:6px;">⚠ ' + esc(w) + '</div>').join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="card"><h3>Generated CloudFormation Template</h3><pre class="codebox">' + esc(JSON.stringify(res.templatePreview, null, 2)) + '</pre></div>';
+    toast('Blueprint validated & dependency graph built.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function saveBlueprintUi() {
+  try {
+    const { bp } = getBlueprintPayload();
+    const res = await api('/api/blueprints', { method: 'POST', body: JSON.stringify({ blueprint: bp }) });
+    toast('Saved blueprint "' + res.name + '"', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function previewChangeSetUi() {
+  try {
+    const { bp, existing } = getBlueprintPayload();
+    const res = await api('/api/blueprints/' + encodeURIComponent(bp.application.name) + '/preview-changeset', {
+      method: 'POST',
+      body: JSON.stringify({ blueprint: bp, existing }),
+    });
+    document.getElementById('bp-output').innerHTML =
+      tableHtml('CloudFormation Change Set Preview: ' + res.stackName + ' (' + res.changeSetType + ')',
+        ['Action', 'Logical ID', 'Type', 'Replacement'],
+        res.preview.changes.map((c) => [badge(c.action), esc(c.logicalResourceId), esc(c.resourceType), esc(c.replacement)])
+      );
+    toast('Change Set ' + res.preview.changeSetName + ' created for preview.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function deployBlueprintUi() {
+  try {
+    const { bp, existing } = getBlueprintPayload();
+    const res = await api('/api/blueprints/' + encodeURIComponent(bp.application.name) + '/deploy', {
+      method: 'POST',
+      body: JSON.stringify({ blueprint: bp, existing }),
+    });
+    toast('CloudFormation stack ' + res.stackName + ' executing! Check Update & Reconcile -> Stacks for live events.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function viewDiscovery(main) {
+  const [disc, rels] = await Promise.all([
+    api('/api/discovery'),
+    api('/api/discovery/relationships').catch(() => ({ relationships: [] })),
+  ]);
+  window._discovered = disc.resources;
+  main.innerHTML =
+    '<div class="card"><h3><span>Import Discovered Resources (Non-Destructive)</span></h3>' +
+      '<div class="form-grid">' +
+        '<div class="field"><label>Application Name</label><input id="imp-app" value="imported-app" /></div>' +
+        '<div class="field"><label>Environment</label><select id="imp-env"><option>production</option><option>staging</option><option>development</option></select></div>' +
+      '</div>' +
+      '<button class="primary" onclick="importSelectedResources()">Import Checked Resources into Local Manifest</button>' +
+    '</div>' +
+    tableHtml('Application Relationships (ECS -> Target Group -> ALB -> DNS)',
+      ['Service', 'ECS Cluster', 'Target Group', 'ALB', 'Domains', 'VPC'],
+      rels.relationships.map((r) => [esc(r.applicationHint), esc(r.ecsCluster), esc(r.targetGroup), esc(r.alb), esc(r.dnsDomains.join(', ') || '-'), esc(r.vpcId)])
+    ) +
+    tableHtml('Discovered AWS Resources', ['Select', 'Type', 'Name', 'ID', 'Details'],
+      disc.resources.map((r, idx) => ['<input type="checkbox" class="disc-chk" value="' + idx + '" />', esc(r.type), esc(r.name), esc(r.id), esc(r.details)])
+    );
+}
+
+async function importSelectedResources() {
+  const indices = Array.from(document.querySelectorAll('.disc-chk:checked')).map((el) => Number(el.value));
+  const selected = indices.map((i) => window._discovered[i]).filter(Boolean);
+  if (!selected.length) return toast('Select at least one resource to import.', 'error');
+  await api('/api/deployments/import', {
+    method: 'POST',
+    body: JSON.stringify({
+      applicationName: document.getElementById('imp-app').value,
+      environment: document.getElementById('imp-env').value,
+      resources: selected,
+    }),
+  });
+  toast('Imported ' + selected.length + ' resource(s) as reused-external.', 'success');
+}
+
+async function viewReconcile(main) {
+  const [deps, stacks] = await Promise.all([api('/api/deployments'), api('/api/stacks')]);
+  main.innerHTML =
+    tableHtml('Managed CloudFormation Stacks', ['Stack Name', 'Status', 'Actions'],
+      stacks.stacks.map((s) => [
+        esc(s.StackName),
+        badge(s.StackStatus),
+        '<div class="row-actions"><button class="sm" onclick="inspectStackUi(\\'' + esc(s.StackName) + '\\')">Events & Resources</button><button class="sm warn" onclick="detectDriftUi(\\'' + esc(s.StackName) + '\\')">Detect Drift</button></div>'
+      ])
+    ) +
+    tableHtml('Local Deployment Manifests', ['App', 'Env', 'Mode', 'Status', 'Actions'],
+      deps.deployments.map((m) => [
+        esc(m.applicationName),
+        esc(m.environment),
+        esc(m.orchestrationMode),
+        badge(m.status),
+        '<button class="sm primary" onclick="reconcileUi(\\'' + esc(m.environment) + '\\',\\'' + esc(m.applicationName) + '\\')">Reconcile Live AWS State</button>'
+      ])
+    ) +
+    '<div id="reconcile-out"></div>';
+}
+
+async function inspectStackUi(stackName) {
+  const res = await api('/api/stacks/' + encodeURIComponent(stackName));
+  document.getElementById('reconcile-out').innerHTML =
+    tableHtml('Stack Resources: ' + stackName, ['Logical ID', 'Physical ID', 'Type', 'Status'],
+      res.resources.map((r) => [esc(r.LogicalResourceId), esc(r.PhysicalResourceId), esc(r.ResourceType), badge(r.ResourceStatus)])
+    ) +
+    tableHtml('Recent Stack Events', ['Time', 'Logical ID', 'Status', 'Reason'],
+      res.events.map((e) => [esc(String(e.Timestamp).slice(0, 19)), esc(e.LogicalResourceId), badge(e.ResourceStatus), esc(e.ResourceStatusReason)])
+    );
+}
+
+async function detectDriftUi(stackName) {
+  const res = await api('/api/stacks/' + encodeURIComponent(stackName) + '/drift', { method: 'POST', body: '{}' });
+  toast('Drift status for ' + stackName + ': ' + res.driftStatus + ' (' + res.driftedCount + ' drifted)', 'info');
+}
+
+async function reconcileUi(env, appName) {
+  const res = await api('/api/deployments/reconcile', {
+    method: 'POST',
+    body: JSON.stringify({ environment: env, applicationName: appName }),
+  });
+  document.getElementById('reconcile-out').innerHTML = tableHtml(
+    'Reconciliation Report: ' + appName + ' (' + env + ')',
+    ['Type', 'Resource ID', 'Ownership', 'Live AWS State'],
+    res.reconciliation.map((r) => [esc(r.type), esc(r.id), esc(r.ownership), badge(r.liveStatus)])
+  );
+}
+
+async function viewSafeDeletion(main) {
+  const deps = await api('/api/deployments');
+  main.innerHTML =
+    tableHtml('Managed Deployments (Dependency-Safe Deletion)', ['App', 'Env', 'Stack Name', 'Status', 'Action'],
+      deps.deployments.map((m) => [
+        esc(m.applicationName),
+        esc(m.environment),
+        esc(m.stackName || '-'),
+        badge(m.status),
+        '<button class="sm danger" onclick="analyzeDeletionUi(\\'' + esc(m.environment) + '\\',\\'' + esc(m.applicationName) + '\\')">Analyze Deletion Safety</button>'
+      ])
+    ) +
+    '<div id="delete-plan-out"></div>';
+}
+
+async function analyzeDeletionUi(env, appName) {
+  const plan = await api('/api/deployments/delete-plan', {
+    method: 'POST',
+    body: JSON.stringify({ environment: env, applicationName: appName }),
+  });
+  const m = plan.manifest;
+  const stateful = plan.stackResources.filter((r) => ['AWS::S3::Bucket','AWS::RDS::DBInstance','AWS::SecretsManager::Secret'].includes(r.ResourceType));
+  document.getElementById('delete-plan-out').innerHTML =
+    '<div class="card"><h3>Deletion Safety Analysis: ' + esc(appName) + ' (' + esc(env) + ')</h3>' +
+      '<p class="muted">Shared / External Resources Protected from Deletion: <strong>' + plan.analysis.sharedResourcesToRetain.length + '</strong></p>' +
+      (stateful.length ? '<div style="margin:10px 0;"><strong>Retain Stateful Resources:</strong><br/>' + stateful.map((r) => '<label style="margin-right:12px;"><input type="checkbox" class="retain-chk" value="' + esc(r.LogicalResourceId) + '" checked /> ' + esc(r.LogicalResourceId + ' (' + r.ResourceType + ')') + '</label>').join('') + '</div>' : '') +
+      '<div class="row-actions">' +
+        '<button class="warn" onclick="confirmDeleteManifest(\\'' + esc(env) + '\\',\\'' + esc(appName) + '\\',\\'' + esc(m.stackName || appName) + '\\',\\'untrack-only\\')">Untrack Locally Only (Preserve AWS)</button>' +
+        (m.stackName ? '<button class="danger" onclick="confirmDeleteManifest(\\'' + esc(env) + '\\',\\'' + esc(appName) + '\\',\\'' + esc(m.stackName) + '\\',\\'delete-stack\\')">Delete CloudFormation Stack</button>' : '') +
+      '</div></div>';
+}
+
+function confirmDeleteManifest(env, appName, expectedText, mode) {
+  const retainLogicalIds = Array.from(document.querySelectorAll('.retain-chk:checked')).map((el) => el.value);
+  openDestructiveModal({
+    title: mode === 'untrack-only' ? 'Untrack Application Manifest' : 'Delete CloudFormation Stack',
+    summary: mode === 'untrack-only'
+      ? 'Removes local tracking for ' + appName + ' without touching AWS resources.'
+      : 'Deletes stack ' + expectedText + '. Retained logical IDs: ' + (retainLogicalIds.join(', ') || 'None'),
+    expectedText,
+    onConfirm: async (confirmAccountId, confirmText) => {
+      await api('/api/deployments', {
+        method: 'DELETE',
+        body: JSON.stringify({ environment: env, applicationName: appName, mode, retainLogicalIds, confirmAccountId, confirmText }),
+      });
+      toast('Operation completed safely.', 'success');
+      await viewSafeDeletion(document.getElementById('main-view'));
+    },
+  });
+}
+
+async function viewS3AndIam(main) {
+  const [s3Res, iamRes] = await Promise.all([api('/api/s3/buckets'), api('/api/iam/principals')]);
+  main.innerHTML =
+    '<div class="grid-2">' +
+      '<div class="card"><h3>Create Private S3 Bucket (Secure Defaults)</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>Bucket Name</label><input id="s3-name" placeholder="my-app-assets-prod" /></div>' +
+          '<div class="field"><label>Region</label><input id="s3-region" value="' + esc(state.overview.session.region) + '" /></div>' +
+          '<div class="field"><label>Encryption</label><select id="s3-enc"><option value="AES256">SSE-S3 (AES256)</option><option value="aws:kms">SSE-KMS</option></select></div>' +
+          '<div class="field"><label>Versioning</label><select id="s3-ver"><option value="true">Enabled</option><option value="false">Disabled</option></select></div>' +
+        '</div>' +
+        '<button class="primary" onclick="createS3Ui()">Create S3 Bucket</button>' +
+      '</div>' +
+      '<div class="card"><h3>Grant S3 Permissions (Non-Destructive Policy Merge)</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>Bucket</label><select id="s3p-bucket">' + s3Res.buckets.map((b) => '<option value="' + esc(b.name) + '">' + esc(b.name) + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>IAM Principal</label><select id="s3p-principal">' + iamRes.principals.map((p) => '<option value="' + esc(p.kind + '|' + p.name + '|' + p.arn) + '">[' + esc(p.kind) + '] ' + esc(p.name) + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>Preset</label><select id="s3p-preset"><option value="read-only">Read Only</option><option value="read-write">Read and Write</option><option value="full-object-access">Full Object Access</option><option value="bucket-administration">Bucket Administration</option></select></div>' +
+          '<div class="field"><label>Policy Kind</label><select id="s3p-kind"><option value="identity-based">Identity-Based Policy</option><option value="bucket-policy">S3 Bucket Policy</option></select></div>' +
+        '</div>' +
+        '<button class="primary" onclick="grantS3PermUi()">Merge & Apply Policy</button>' +
+      '</div>' +
+    '</div>' +
+    tableHtml('S3 Buckets', ['Bucket Name', 'Region', 'Created', 'Actions'],
+      s3Res.buckets.map((b) => [
+        esc(b.name),
+        esc(b.region),
+        esc(String(b.creationDate || '').slice(0, 10)),
+        '<div class="row-actions"><button class="sm" onclick="inspectS3Ui(\\'' + esc(b.name) + '\\')">Inspect</button><button class="sm danger" onclick="deleteS3Ui(\\'' + esc(b.name) + '\\')">Delete</button></div>'
+      ])
+    ) +
+    tableHtml('IAM Roles, Users & Groups', ['Kind', 'Name', 'ARN'],
+      iamRes.principals.map((p) => [esc(p.kind), esc(p.name), esc(p.arn)])
+    ) +
+    '<div id="s3-out"></div>';
+}
+
+async function createS3Ui() {
+  try {
+    const bucketName = document.getElementById('s3-name').value.trim();
+    await api('/api/s3/buckets', {
+      method: 'POST',
+      body: JSON.stringify({
+        bucketName,
+        region: document.getElementById('s3-region').value.trim(),
+        versioning: document.getElementById('s3-ver').value === 'true',
+        encryption: document.getElementById('s3-enc').value,
+        blockPublicAccess: true,
+        objectOwnership: 'BucketOwnerEnforced',
+      }),
+    });
+    toast('Created S3 bucket ' + bucketName, 'success');
+    await viewS3AndIam(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function grantS3PermUi() {
+  try {
+    const bucket = document.getElementById('s3p-bucket').value;
+    const [principalKind, principalName, principalArn] = document.getElementById('s3p-principal').value.split('|');
+    const res = await api('/api/s3/buckets/' + encodeURIComponent(bucket) + '/permissions', {
+      method: 'POST',
+      body: JSON.stringify({
+        principalKind,
+        principalName,
+        principalArn,
+        preset: document.getElementById('s3p-preset').value,
+        policyKind: document.getElementById('s3p-kind').value,
+        requireTls: true,
+      }),
+    });
+    document.getElementById('s3-out').innerHTML = '<div class="card"><h3>Merged Policy Result (Preserved ' + res.result.preservedStatementsCount + ' unrelated statement(s))</h3><pre class="codebox">' + esc(JSON.stringify(res.policyDocument, null, 2)) + '</pre></div>';
+    toast('Policy merged safely.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function inspectS3Ui(name) {
+  const res = await api('/api/s3/buckets/' + encodeURIComponent(name));
+  document.getElementById('s3-out').innerHTML = '<div class="card"><h3>Bucket Inspection: ' + esc(name) + '</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
+}
+
+function deleteS3Ui(name) {
+  openDestructiveModal({
+    title: 'Delete S3 Bucket',
+    summary: 'Deletes bucket s3://' + name + '. Fails if non-empty or Object-Locked.',
+    expectedText: name,
+    onConfirm: async (confirmAccountId, confirmText) => {
+      await api('/api/s3/buckets/' + encodeURIComponent(name), {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmAccountId, confirmText }),
+      });
+      toast('Deleted S3 bucket ' + name, 'success');
+      await viewS3AndIam(document.getElementById('main-view'));
+    },
+  });
+}
+
+async function viewNetworking(main) {
+  const [vpcRes, sgRes] = await Promise.all([api('/api/networking/vpcs'), api('/api/security-groups')]);
+  main.innerHTML =
+    '<div class="grid-2">' +
+      '<div class="card"><h3>Create VPC from Preset</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>VPC Name</label><input id="vpc-name" value="app-vpc" /></div>' +
+          '<div class="field"><label>CIDR</label><input id="vpc-cidr" value="10.0.0.0/16" /></div>' +
+          '<div class="field"><label>Preset</label><select id="vpc-preset"><option value="simple">Simple App VPC</option><option value="cost-optimized">Cost-Optimized</option><option value="highly-available">Highly Available</option></select></div>' +
+          '<div class="field"><label>NAT Gateway</label><select id="vpc-nat"><option value="single">Single NAT</option><option value="none">None (S3 Endpoint)</option><option value="per-az">Per-AZ NAT</option></select></div>' +
+        '</div>' +
+        '<button class="primary" onclick="createVpcUi()">Create VPC Topology</button>' +
+      '</div>' +
+      '<div class="card"><h3>Create Security Group from Preset</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>Group Name</label><input id="sg-name" placeholder="app-sg" /></div>' +
+          '<div class="field"><label>VPC</label><select id="sg-vpc">' + vpcRes.vpcs.map((v) => '<option value="' + esc(v.vpcId) + '">' + esc(v.vpcId + ' (' + (v.name || v.cidrBlock) + ')') + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>Preset</label><select id="sg-preset"><option value="alb">ALB (80/443)</option><option value="ecs-app">ECS App (from SG)</option><option value="ec2-app">EC2 App (from SG)</option><option value="rds">RDS DB (from SG)</option></select></div>' +
+          '<div class="field"><label>Source SG ID (optional)</label><input id="sg-src" placeholder="sg-..." /></div>' +
+        '</div>' +
+        '<button class="primary" onclick="createSgUi()">Create Security Group</button>' +
+      '</div>' +
+    '</div>' +
+    tableHtml('VPCs', ['VPC ID', 'Name', 'CIDR', 'Default', 'Actions'],
+      vpcRes.vpcs.map((v) => [esc(v.vpcId), esc(v.name), esc(v.cidrBlock), v.isDefault ? 'Yes' : 'No', '<div class="row-actions"><button class="sm" onclick="inspectVpcUi(\\'' + esc(v.vpcId) + '\\')">Inspect</button><button class="sm danger" onclick="deleteVpcUi(\\'' + esc(v.vpcId) + '\\')">Delete</button></div>'])
+    ) +
+    tableHtml('Security Groups', ['Group ID', 'Name', 'VPC ID', 'Rules', 'Actions'],
+      sgRes.securityGroups.map((g) => [esc(g.GroupId), esc(g.GroupName), esc(g.VpcId), esc((g.IpPermissions?.length || 0) + ' in / ' + (g.IpPermissionsEgress?.length || 0) + ' out'), '<button class="sm danger" onclick="deleteSgUi(\\'' + esc(g.GroupId) + '\\')">Delete</button>'])
+    ) +
+    '<div id="net-out"></div>';
+}
+
+async function createVpcUi() {
+  try {
+    await api('/api/networking/vpcs', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: document.getElementById('vpc-name').value,
+        environment: 'production',
+        cidrBlock: document.getElementById('vpc-cidr').value,
+        preset: document.getElementById('vpc-preset').value,
+        natGatewayMode: document.getElementById('vpc-nat').value,
+        createS3GatewayEndpoint: true,
+      }),
+    });
+    toast('VPC created.', 'success');
+    await viewNetworking(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function inspectVpcUi(vpcId) {
+  const topo = await api('/api/networking/vpcs/' + encodeURIComponent(vpcId));
+  document.getElementById('net-out').innerHTML = tableHtml('Subnets in ' + vpcId, ['Subnet ID', 'Name', 'AZ', 'CIDR', 'Tier'],
+    topo.subnets.map((s) => [esc(s.subnetId), esc(s.name), esc(s.availabilityZone), esc(s.cidrBlock), badge(s.tier === 'public' ? 'active' : s.tier)])
+  );
+}
+
+function deleteVpcUi(vpcId) {
+  openDestructiveModal({
+    title: 'Delete VPC',
+    summary: 'Safely deletes VPC ' + vpcId + ' and detached subnets/IGW/route tables.',
+    expectedText: vpcId,
+    onConfirm: async (confirmAccountId, confirmText) => {
+      await api('/api/networking/vpcs/' + encodeURIComponent(vpcId), {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmAccountId, confirmText }),
+      });
+      toast('VPC deleted.', 'success');
+      await viewNetworking(document.getElementById('main-view'));
+    },
+  });
+}
+
+async function createSgUi() {
+  try {
+    await api('/api/security-groups', {
+      method: 'POST',
+      body: JSON.stringify({
+        groupName: document.getElementById('sg-name').value,
+        vpcId: document.getElementById('sg-vpc').value,
+        preset: document.getElementById('sg-preset').value,
+        sourceSecurityGroupId: document.getElementById('sg-src').value || undefined,
+      }),
+    });
+    toast('Security Group created.', 'success');
+    await viewNetworking(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function deleteSgUi(groupId) {
+  openDestructiveModal({
+    title: 'Delete Security Group',
+    summary: 'Deletes Security Group ' + groupId + '.',
+    expectedText: groupId,
+    onConfirm: async (confirmAccountId, confirmText) => {
+      await api('/api/security-groups/' + encodeURIComponent(groupId), {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmAccountId, confirmText }),
+      });
+      toast('Security Group deleted.', 'success');
+      await viewNetworking(document.getElementById('main-view'));
+    },
+  });
+}
+
+async function viewEc2(main) {
+  const [instRes, amiRes] = await Promise.all([
+    api('/api/ec2/instances'),
+    api('/api/ec2/amis?osFamily=amazon-linux-2023&arch=x86_64').catch(() => ({ amis: [] })),
+  ]);
+  main.innerHTML =
+    '<div class="card"><h3>Launch EC2 Instance (IMDSv2 + Encrypted EBS)</h3>' +
+      '<div class="form-grid">' +
+        '<div class="field"><label>Name</label><input id="ec2-name" value="app-server" /></div>' +
+        '<div class="field"><label>AMI</label><select id="ec2-ami">' + amiRes.amis.map((a) => '<option value="' + esc(a.imageId) + '">' + esc(a.imageId + ' — ' + a.name) + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label>Instance Type</label><input id="ec2-type" value="t3.micro" /></div>' +
+        '<div class="field"><label>Subnet ID</label><input id="ec2-subnet" placeholder="subnet-..." /></div>' +
+        '<div class="field"><label>Security Group ID</label><input id="ec2-sg" placeholder="sg-..." /></div>' +
+      '</div>' +
+      '<button class="primary" onclick="launchEc2Ui()">Launch Instance</button>' +
+    '</div>' +
+    tableHtml('EC2 Instances', ['ID', 'Name', 'Type', 'State', 'Private IP', 'Public IP', 'Lifecycle'],
+      instRes.instances.map((i) => [
+        esc(i.InstanceId),
+        esc(i.Tags?.find((t) => t.Key === 'Name')?.Value || '-'),
+        esc(i.InstanceType),
+        badge(i.State?.Name),
+        esc(i.PrivateIpAddress),
+        esc(i.PublicIpAddress),
+        '<div class="row-actions">' +
+          '<button class="sm" onclick="ec2ActionUi(\\'' + esc(i.InstanceId) + '\\',\\'start\\')">Start</button>' +
+          '<button class="sm" onclick="ec2ActionUi(\\'' + esc(i.InstanceId) + '\\',\\'stop\\')">Stop</button>' +
+          '<button class="sm warn" onclick="ec2ActionUi(\\'' + esc(i.InstanceId) + '\\',\\'reboot\\')">Reboot</button>' +
+          '<button class="sm danger" onclick="ec2TerminateUi(\\'' + esc(i.InstanceId) + '\\')">Terminate</button>' +
+        '</div>'
+      ])
+    );
+}
+
+async function launchEc2Ui() {
+  try {
+    await api('/api/ec2/instances', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: document.getElementById('ec2-name').value,
+        environment: 'development',
+        amiId: document.getElementById('ec2-ami').value,
+        instanceType: document.getElementById('ec2-type').value,
+        minCount: 1,
+        maxCount: 1,
+        subnetId: document.getElementById('ec2-subnet').value,
+        associatePublicIpAddress: false,
+        securityGroupIds: [document.getElementById('ec2-sg').value],
+        rootVolume: { deviceName: '/dev/xvda', sizeGb: 20, volumeType: 'gp3', encrypted: true, deleteOnTermination: true },
+        detailedMonitoring: false,
+      }),
+    });
+    toast('EC2 instance launched.', 'success');
+    await viewEc2(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function ec2ActionUi(id, action) {
+  try {
+    await api('/api/ec2/instances/' + encodeURIComponent(id) + '/lifecycle', {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+    toast('EC2 ' + id + ' ' + action + ' completed.', 'success');
+    await viewEc2(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function ec2TerminateUi(id) {
+  openDestructiveModal({
+    title: 'Terminate EC2 Instance',
+    summary: 'Permanently terminates EC2 instance ' + id + '.',
+    expectedText: id,
+    onConfirm: async (confirmAccountId, confirmText) => {
+      await api('/api/ec2/instances/' + encodeURIComponent(id) + '/lifecycle', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'terminate', confirmAccountId, confirmText }),
+      });
+      toast('EC2 terminated.', 'success');
+      await viewEc2(document.getElementById('main-view'));
+    },
+  });
+}
+
+async function viewRds(main) {
+  const [rdsRes, clusterRes] = await Promise.all([api('/api/rds/instances'), api('/api/ecs/clusters')]);
+  main.innerHTML =
+    '<div class="card"><h3>Connect Existing RDS Database to ECS Fargate (SG + Secrets Manager)</h3>' +
+      '<div class="form-grid">' +
+        '<div class="field"><label>RDS Identifier</label><select id="conn-rds">' + rdsRes.instances.map((d) => '<option value="' + esc(d.DBInstanceIdentifier) + '">' + esc(d.DBInstanceIdentifier + ' (' + d.Engine + ')') + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label>ECS Cluster</label><select id="conn-cluster">' + clusterRes.clusters.map((c) => '<option value="' + esc(c.clusterName) + '">' + esc(c.clusterName) + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label>ECS Service Name</label><input id="conn-svc" placeholder="acme-api-service" /></div>' +
+      '</div>' +
+      '<div class="row-actions"><button onclick="connectRdsEcsUi(false)">Preview Connectivity Plan</button><button class="primary" onclick="connectRdsEcsUi(true)">Apply SG + IAM + Roll Out ECS</button></div>' +
+    '</div>' +
+    tableHtml('RDS Instances', ['Identifier', 'Engine', 'Class', 'Status', 'Endpoint', 'Deletion Protection', 'Actions'],
+      rdsRes.instances.map((d) => [
+        esc(d.DBInstanceIdentifier),
+        esc(d.Engine + ' ' + d.EngineVersion),
+        esc(d.DBInstanceClass),
+        badge(d.DBInstanceStatus),
+        esc(d.Endpoint?.Address || '-'),
+        d.DeletionProtection ? badge('Protected') : 'Off',
+        '<div class="row-actions"><button class="sm" onclick="rdsActionUi(\\'' + esc(d.DBInstanceIdentifier) + '\\',\\'snapshot\\')">Snapshot</button><button class="sm" onclick="rdsActionUi(\\'' + esc(d.DBInstanceIdentifier) + '\\',\\'reboot\\')">Reboot</button><button class="sm danger" onclick="rdsDeleteUi(\\'' + esc(d.DBInstanceIdentifier) + '\\')">Delete</button></div>'
+      ])
+    ) +
+    '<div id="rds-out"></div>';
+}
+
+async function connectRdsEcsUi(execute) {
+  try {
+    const res = await api('/api/rds/connect-ecs', {
+      method: 'POST',
+      body: JSON.stringify({
+        rdsIdentifier: document.getElementById('conn-rds').value,
+        ecsClusterName: document.getElementById('conn-cluster').value,
+        ecsServiceName: document.getElementById('conn-svc').value,
+        execute,
+      }),
+    });
+    document.getElementById('rds-out').innerHTML = '<div class="card"><h3>RDS + ECS Plan</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
+    toast(execute ? 'RDS connected to ECS service.' : 'Connection plan previewed.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function rdsActionUi(id, action) {
+  try {
+    await api('/api/rds/instances/' + encodeURIComponent(id) + '/lifecycle', {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+    toast('RDS ' + action + ' triggered for ' + id, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function rdsDeleteUi(id) {
+  openDestructiveModal({
+    title: 'Delete RDS Instance (Creates Final Snapshot)',
+    summary: 'Deletes RDS instance ' + id + ' and creates final snapshot ' + id + '-final-snap.',
+    expectedText: id,
+    onConfirm: async (confirmAccountId, confirmText) => {
+      await api('/api/rds/instances/' + encodeURIComponent(id), {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmAccountId, confirmText, skipFinalSnapshot: false, finalSnapshotIdentifier: id + '-final-' + Date.now() }),
+      });
+      toast('RDS deletion started.', 'success');
+      await viewRds(document.getElementById('main-view'));
+    },
+  });
+}
+
+async function viewContainers(main) {
+  const [clustersRes, ecrRes] = await Promise.all([api('/api/ecs/clusters'), api('/api/ecr/repositories')]);
+  const clusters = clustersRes.clusters;
+  let servicesHtml = '';
+  for (const c of clusters) {
+    const svcs = await api('/api/ecs/services?cluster=' + encodeURIComponent(c.clusterName));
+    servicesHtml += tableHtml('ECS Services in ' + c.clusterName, ['Service', 'Status', 'Running/Desired', 'Task Def', 'Actions'],
+      svcs.services.map((s) => [
+        esc(s.serviceName),
+        badge(s.status),
+        esc(s.runningCount + '/' + s.desiredCount),
+        esc(s.taskDefinition?.split('/').pop()),
+        '<div class="row-actions">' +
+          '<button class="sm" onclick="ecsTasksUi(\\'' + esc(c.clusterName) + '\\',\\'' + esc(s.serviceName) + '\\')">Debug Tasks</button>' +
+          '<button class="sm primary" onclick="ecsScaleUi(\\'' + esc(c.clusterName) + '\\',\\'' + esc(s.serviceName) + '\\')">Scale</button>' +
+          '<button class="sm warn" onclick="ecsForceUi(\\'' + esc(c.clusterName) + '\\',\\'' + esc(s.serviceName) + '\\')">Restart</button>' +
+        '</div>'
+      ])
+    );
+  }
+  main.innerHTML =
+    '<div class="grid-2">' +
+      '<div class="card"><h3>Create ECS Cluster</h3><div class="row-actions"><input id="ecs-new-cluster" placeholder="production-cluster" /><button class="primary" onclick="createClusterUi()">Create Cluster</button></div></div>' +
+      '<div class="card"><h3>Create ECR Repository</h3><div class="row-actions"><input id="ecr-new-repo" placeholder="acme-api" /><button class="primary" onclick="createEcrUi()">Create Repo</button></div></div>' +
+    '</div>' +
+    servicesHtml +
+    tableHtml('ECR Repositories', ['Name', 'URI', 'Mutability', 'Scan On Push'],
+      ecrRes.repositories.map((r) => [esc(r.repositoryName), esc(r.repositoryUri), esc(r.imageTagMutability), r.imageScanningConfiguration?.scanOnPush ? 'Yes' : 'No'])
+    ) +
+    '<div id="ecs-out"></div>';
+}
+
+async function createClusterUi() {
+  try {
+    await api('/api/ecs/clusters', { method: 'POST', body: JSON.stringify({ clusterName: document.getElementById('ecs-new-cluster').value }) });
+    toast('ECS cluster created.', 'success');
+    await viewContainers(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function createEcrUi() {
+  try {
+    await api('/api/ecr/repositories', {
+      method: 'POST',
+      body: JSON.stringify({ repositoryName: document.getElementById('ecr-new-repo').value, scanOnPush: true, imageTagMutability: 'IMMUTABLE', encryptionType: 'AES256', keepLastTaggedCount: 20 }),
+    });
+    toast('ECR repository created.', 'success');
+    await viewContainers(document.getElementById('main-view'));
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function ecsTasksUi(cluster, service) {
+  const res = await api('/api/ecs/tasks?cluster=' + encodeURIComponent(cluster) + '&service=' + encodeURIComponent(service));
+  document.getElementById('ecs-out').innerHTML =
+    tableHtml('Running Tasks: ' + service, ['Task ID', 'Status', 'Health', 'Action'],
+      res.running.map((t) => [esc(t.taskArn?.split('/').pop()), badge(t.lastStatus), esc(t.healthStatus), '<button class="sm danger" onclick="stopTaskUi(\\'' + esc(cluster) + '\\',\\'' + esc(t.taskArn) + '\\')">Stop Task</button>'])
+    ) +
+    tableHtml('Stopped Tasks (Exit Reasons)', ['Task ID', 'Stop Code', 'Stopped Reason', 'Exit Code'],
+      res.stopped.map((t) => [esc(t.taskArn?.split('/').pop()), esc(t.stopCode), esc(t.stoppedReason), esc(t.containers?.[0]?.exitCode)])
+    );
+}
+
+async function stopTaskUi(clusterName, taskArn) {
+  await api('/api/ecs/tasks/stop', { method: 'POST', body: JSON.stringify({ clusterName, taskArn }) });
+  toast('Task stop requested.', 'success');
+}
+
+async function ecsScaleUi(clusterName, serviceName) {
+  const desiredCount = Number(prompt('New desired task count:', '2'));
+  if (!Number.isFinite(desiredCount)) return;
+  await api('/api/ecs/services', { method: 'PATCH', body: JSON.stringify({ clusterName, serviceName, desiredCount }) });
+  toast('Updated desired count to ' + desiredCount, 'success');
+  await viewContainers(document.getElementById('main-view'));
+}
+
+async function ecsForceUi(clusterName, serviceName) {
+  await api('/api/ecs/services', { method: 'PATCH', body: JSON.stringify({ clusterName, serviceName, forceNewDeployment: true }) });
+  toast('Rolling restart triggered for ' + serviceName, 'success');
+}
+
+async function viewAlbDomainsSsl(main) {
+  const [albs, tgs, certs, zones] = await Promise.all([
+    api('/api/alb/load-balancers'),
+    api('/api/target-groups'),
+    api('/api/acm/certificates'),
+    api('/api/route53/zones'),
+  ]);
+  main.innerHTML =
+    '<div class="card"><h3>Request ACM SSL Certificate (DNS Validation)</h3><div class="row-actions"><input id="acm-domain" placeholder="api.example.com" /><button class="primary" onclick="requestCertUi()">Request Certificate</button></div></div>' +
+    tableHtml('Application Load Balancers', ['Name', 'Scheme', 'State', 'DNS Name'],
+      albs.loadBalancers.map((lb) => [esc(lb.LoadBalancerName), esc(lb.Scheme), badge(lb.State?.Code), esc(lb.DNSName)])
+    ) +
+    tableHtml('Target Groups', ['Name', 'Type', 'Protocol:Port', 'Health Path', 'Action'],
+      tgs.targetGroups.map((t) => [esc(t.TargetGroupName), esc(t.TargetType), esc(t.Protocol + ':' + t.Port), esc(t.HealthCheckPath), '<button class="sm" onclick="tgHealthUi(\\'' + esc(t.TargetGroupArn) + '\\')">Inspect Health</button>'])
+    ) +
+    tableHtml('ACM Certificates', ['Domain', 'Status', 'ARN'],
+      certs.certificates.map((c) => [esc(c.DomainName), badge(c.Status), esc(c.CertificateArn)])
+    ) +
+    tableHtml('Route 53 Hosted Zones', ['Zone ID', 'Domain', 'Records'],
+      zones.zones.map((z) => [esc(z.Id), esc(z.Name), esc(z.ResourceRecordSetCount)])
+    ) +
+    '<div id="alb-out"></div>';
+}
+
+async function requestCertUi() {
+  try {
+    const res = await api('/api/acm/certificates', { method: 'POST', body: JSON.stringify({ domainName: document.getElementById('acm-domain').value }) });
+    document.getElementById('alb-out').innerHTML = '<div class="card"><h3>ACM DNS Validation Records</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
+    toast('ACM certificate requested.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function tgHealthUi(arn) {
+  const res = await api('/api/target-groups/health?arn=' + encodeURIComponent(arn));
+  document.getElementById('alb-out').innerHTML = tableHtml('Target Health', ['Target ID', 'Port', 'State', 'Reason'],
+    res.health.map((h) => [esc(h.Target?.Id), esc(h.Target?.Port), badge(h.TargetHealth?.State), esc(h.TargetHealth?.Reason)])
+  );
+}
+
+async function viewServerlessOps(main) {
+  const [lambdas, logs, secrets, params, queues, topics, cf] = await Promise.all([
+    api('/api/lambda/functions').catch(() => ({ functions: [] })),
+    api('/api/logs/groups').catch(() => ({ groups: [] })),
+    api('/api/secrets').catch(() => ({ secrets: [] })),
+    api('/api/ssm/parameters').catch(() => ({ parameters: [] })),
+    api('/api/sqs/queues').catch(() => ({ queues: [] })),
+    api('/api/sns/topics').catch(() => ({ topics: [] })),
+    api('/api/cloudfront/distributions').catch(() => ({ distributions: [] })),
+  ]);
+  main.innerHTML =
+    tableHtml('AWS Lambda Functions', ['Name', 'Runtime', 'Memory', 'Timeout', 'Actions'],
+      lambdas.functions.map((f) => [esc(f.FunctionName), esc(f.Runtime), esc(f.MemorySize + ' MB'), esc(f.Timeout + 's'), '<button class="sm primary" onclick="invokeLambdaUi(\\'' + esc(f.FunctionName) + '\\')">Invoke Test</button>'])
+    ) +
+    tableHtml('CloudWatch Log Groups', ['Log Group', 'Retention', 'Actions'],
+      logs.groups.map((g) => [esc(g.logGroupName), esc((g.retentionInDays || 'Never') + ' d'), '<button class="sm" onclick="queryLogsUi(\\'' + esc(g.logGroupName) + '\\')">View Recent Logs</button>'])
+    ) +
+    tableHtml('SQS Queues', ['Name', 'Type', 'Available', 'DLQ', 'Actions'],
+      queues.queues.map((q) => [esc(q.name), q.isFifo ? 'FIFO' : 'Standard', esc(q.messagesAvailable), q.hasDlq ? 'Yes' : 'No', '<button class="sm" onclick="sendSqsUi(\\'' + esc(q.url) + '\\')">Send Test Msg</button>'])
+    ) +
+    tableHtml('CloudFront Distributions', ['ID', 'Domain', 'Status', 'Action'],
+      cf.distributions.map((d) => [esc(d.Id), esc(d.DomainName), badge(d.Status), '<button class="sm warn" onclick="invalidateCfUi(\\'' + esc(d.Id) + '\\')">Invalidate /*</button>'])
+    ) +
+    tableHtml('Secrets Manager (Metadata) & SSM Parameters', ['Kind', 'Name', 'Info'],
+      [
+        ...secrets.secrets.map((s) => ['Secret', esc(s.Name), esc(s.ARN)]),
+        ...params.parameters.map((p) => ['SSM ' + esc(p.Type), esc(p.Name), 'v' + esc(p.Version)]),
+      ]
+    ) +
+    '<div id="ops-out"></div>';
+  void topics;
+}
+
+async function invokeLambdaUi(name) {
+  const payload = prompt('JSON payload for ' + name + ':', '{}');
+  if (payload === null) return;
+  const res = await api('/api/lambda/functions/' + encodeURIComponent(name) + '/invoke', { method: 'POST', body: JSON.stringify({ payload }) });
+  document.getElementById('ops-out').innerHTML = '<div class="card"><h3>Lambda Invoke Output (' + esc(name) + ')</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
+}
+
+async function queryLogsUi(logGroup) {
+  const res = await api('/api/logs/events?logGroup=' + encodeURIComponent(logGroup) + '&minutes=60');
+  document.getElementById('ops-out').innerHTML = '<div class="card"><h3>Logs: ' + esc(logGroup) + '</h3><pre class="codebox">' +
+    esc(res.events.map((e) => new Date(e.timestamp || 0).toISOString().slice(11, 23) + ' ' + (e.message || '').trimEnd()).join('\\n') || '(no events)') + '</pre></div>';
+}
+
+async function sendSqsUi(queueUrl) {
+  const messageBody = prompt('Message JSON body:', '{"event":"test"}');
+  if (messageBody === null) return;
+  const res = await api('/api/sqs/send', { method: 'POST', body: JSON.stringify({ queueUrl, messageBody }) });
+  toast('Sent SQS message ID: ' + res.messageId, 'success');
+}
+
+async function invalidateCfUi(distributionId) {
+  const res = await api('/api/cloudfront/invalidate', { method: 'POST', body: JSON.stringify({ distributionId, paths: ['/*'] }) });
+  toast('CloudFront invalidation created: ' + res.invalidationId, 'success');
+}
+
+async function viewHistorySettings(main) {
+  const [hist, shared, settings, profiles] = await Promise.all([
+    api('/api/history?limit=50'),
+    api('/api/shared-resources'),
+    api('/api/settings'),
+    api('/api/profiles'),
+  ]);
+  main.innerHTML =
+    '<div class="grid-2">' +
+      '<div class="card"><h3>AWS Profile & Account Switcher</h3>' +
+        '<div class="form-grid"><div class="field"><label>Available Local Profiles</label><select id="prof-sel">' + profiles.profiles.map((p) => '<option value="' + esc(p.name) + '"' + (p.name === profiles.currentProfile ? ' selected' : '') + '>' + esc(p.name + (p.isSso ? ' (SSO)' : '')) + '</option>').join('') + '</select></div></div>' +
+        '<button class="warn" onclick="switchProfileUi()">Switch Profile (Explicit Account Confirmation)</button>' +
+      '</div>' +
+      '<div class="card"><h3>Settings (' + esc(settings.configDir) + ')</h3>' +
+        '<p class="muted">Cost Estimates: <strong>' + settings.settings.showCostEstimates + '</strong> | Default Env: <strong>' + esc(settings.settings.defaultEnvironment) + '</strong></p>' +
+        '<button onclick="toggleCostSetting(' + (!settings.settings.showCostEstimates) + ')">Toggle Cost Estimates</button>' +
+      '</div>' +
+    '</div>' +
+    tableHtml('Shared Infrastructure Registry', ['Type', 'Resource ID', 'Region', 'Dependents'],
+      shared.sharedResources.map((s) => [esc(s.type), esc(s.resourceId), esc(s.region), esc((s.dependents || []).join(', ') || 'none')])
+    ) +
+    tableHtml('Operation Audit History (Secrets Redacted)', ['Time', 'Account', 'Region', 'Type', 'Resource', 'Operation', 'Status'],
+      hist.records.map((r) => [esc(r.timestamp.slice(0, 19).replace('T', ' ')), esc(r.accountId), esc(r.region), esc(r.resourceType), esc(r.resourceId), esc(r.operation), badge(r.status)])
+    );
+}
+
+async function switchProfileUi() {
+  const profileName = document.getElementById('prof-sel').value;
+  if (!confirm('Switch AWS profile to "' + profileName + '"? This may change the active AWS account.')) return;
+  try {
+    await api('/api/session/profile', { method: 'POST', body: JSON.stringify({ profileName, allowAccountSwitch: true }) });
+    await loadOverview();
+    toast('Switched to profile ' + profileName, 'success');
+    await renderPage();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function toggleCostSetting(nextVal) {
+  await api('/api/settings', { method: 'POST', body: JSON.stringify({ showCostEstimates: nextVal }) });
+  toast('Updated settings.', 'success');
+  await renderPage();
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  renderSidebar();
+  document.getElementById('search-box').addEventListener('input', (e) => {
+    state.search = e.target.value;
+    renderPage();
+  });
+  document.getElementById('region-select').addEventListener('change', async (e) => {
+    await api('/api/region', { method: 'POST', body: JSON.stringify({ region: e.target.value }) });
+    await loadOverview();
+    await renderPage();
+  });
+  document.getElementById('refresh-btn').addEventListener('click', async () => {
+    await loadOverview();
+    await renderPage();
+  });
+  document.getElementById('modal-cancel').addEventListener('click', closeDestructiveModal);
+  document.getElementById('modal-confirm-btn').addEventListener('click', async () => {
+    if (!state.pendingConfirm) return;
+    const acct = document.getElementById('modal-account').value.trim();
+    const typed = document.getElementById('modal-confirm-text').value.trim();
+    try {
+      await state.pendingConfirm.onConfirm(acct, typed);
+      closeDestructiveModal();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+  goPage('overview');
+});
+`;
+}

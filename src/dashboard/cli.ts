@@ -3,6 +3,8 @@ import chalk from 'chalk';
 import { AwsSession } from '../core/aws-session.js';
 import { AwsClientFactory } from '../aws/clients/client-factory.js';
 import { ConfigManager } from '../config/config-manager.js';
+import { BlueprintManager } from '../config/blueprint-manager.js';
+import { AppLogger } from '../core/logger.js';
 import { runAuthenticationWizard } from '../cli/auth-wizard.js';
 import { startDashboardServer } from './server.js';
 import { parseCliArgs } from '../index.js';
@@ -36,14 +38,23 @@ async function main(): Promise<void> {
   }
 
   const clients = new AwsClientFactory(session);
-  const handle = await startDashboardServer({ session, clients, configManager, port });
+  const blueprintManager = new BlueprintManager(configManager);
+  const logger = new AppLogger(configManager, settings.logLevel);
+  const handle = await startDashboardServer({
+    session,
+    clients,
+    configManager,
+    blueprintManager,
+    logger,
+    port,
+  });
   const active = session.requireActive();
 
-  console.log(chalk.bold.cyan('\nAWS Infrastructure Manager — Read-Only Local Dashboard'));
+  console.log(chalk.bold.cyan('\nAWS Infrastructure Manager — Full Local Web Control Plane'));
   console.log(`  URL:     ${chalk.green.underline(handle.url)}`);
   console.log(`  Account: ${active.accountId}`);
   console.log(`  Region:  ${active.region}`);
-  console.log(chalk.dim('  Bound strictly to 127.0.0.1 (read-only). Press Ctrl+C to stop.\n'));
+  console.log(chalk.dim('  Bound strictly to 127.0.0.1. Press Ctrl+C to stop.\n'));
 }
 
 if (import.meta.main) {
