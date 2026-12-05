@@ -26,9 +26,17 @@ import { Ec2Manager } from '../resources/ec2/ec2-manager.js';
 import { EcrManager } from '../resources/ecr/ecr-manager.js';
 import { IamDiscovery } from '../permissions/iam-discovery.js';
 import { Route53Manager } from '../resources/route53/route53-manager.js';
+import { S3Manager } from '../resources/s3/s3-manager.js';
+import { CloudFrontManager } from '../resources/cloudfront/cloudfront-manager.js';
+import { AcmManager } from '../resources/acm/acm-manager.js';
+import {
+  BUILTIN_REACT_FRONTEND_PRESETS,
+  ReactFrontendOrchestrator,
+  ReactFrontendTemplateConfig,
+} from '../deployments/react-frontend/react-s3-cloudfront-orchestrator.js';
 import { redactSensitiveData } from '../utils/validation.js';
 
-function loadSavedBlueGreenTemplates(configRootDir: string): Array<Record<string, unknown>> {
+function loadSavedTemplates(configRootDir: string, suffix: string): Array<Record<string, unknown>> {
   const dirs = [
     join(process.cwd(), 'blueprints'),
     join(configRootDir, 'blueprints', 'applications'),
@@ -37,7 +45,7 @@ function loadSavedBlueGreenTemplates(configRootDir: string): Array<Record<string
   for (const dir of dirs) {
     if (!existsSync(dir)) continue;
     for (const file of readdirSync(dir)) {
-      if (!file.endsWith('.bluegreen.yaml')) continue;
+      if (!file.endsWith(suffix)) continue;
       try {
         const parsed = YAML.parse(readFileSync(join(dir, file), 'utf8')) as Record<string, unknown>;
         if (parsed && typeof parsed === 'object') {
@@ -138,7 +146,7 @@ export async function handleBlueGreenAndGitHubRoutes(
       session: { accountId: active.accountId, region: active.region, arn: active.arn },
       ghCliStatus,
       presets: BUILTIN_BLUEGREEN_PRESETS,
-      savedTemplates: loadSavedBlueGreenTemplates(ctx.configManager.rootDir),
+      savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.bluegreen.yaml'),
       albs: albsWithListeners,
       targetGroups: tgsRaw.map((t) => ({
         arn: t.TargetGroupArn ?? '',
@@ -323,6 +331,95 @@ export async function handleBlueGreenAndGitHubRoutes(
         }),
     });
     return jsonResponse(200, { ok: true, ...mergeRes });
+  }
+
+  // 8. Bootstrap React Frontend S3 + CloudFront + Optional Domain/ACM + GitHub UI
+  if (method === 'GET' && path === '/api/react-frontend/bootstrap') {
+    const s3Mgr = new S3Manager((r) => ctx.clients.s3(r));
+    const cfMgr = new CloudFrontManager(ctx.clients.cloudFront());
+    const acmUsEast1Mgr = new AcmManager(ctx.clients.acm('us-east-1'), 'us-east-1');
+    const r53Mgr = new Route53Manager(ctx.clients.route53());
+    const iamDisc = new IamDiscovery(ctx.clients.iam());
+
+    const [ghCliStatus, s3Buckets, distributions, usEast1Certs, route53Zones, iamRoles] =
+      await Promise.all([
+        ghClient.detectGhCliStatus().catch(() => ({ installed: false, authenticated: false })),
+        s3Mgr.listBuckets().catch(() => []),
+        cfMgr.listDistributions().catch(() => []),
+        acmUsEast1Mgr.listCertificates().catch(() => []),
+        r53Mgr.listHostedZones().catch(() => []),
+        iamDisc.listRoles().catch(() => []),
+      ]);
+
+    return jsonResponse(200, {
+      session: { accountId: active.accountId, region: active.region, arn: active.arn },
+      ghCliStatus,
+      presets: BUILTIN_REACT_FRONTEND_PRESETS,
+      savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.frontend.yaml'),
+      regions: [
+        'ap-south-1',
+        'us-east-1',
+        'us-west-2',
+        'eu-west-1',
+        'eu-central-1',
+        'ap-southeast-1',
+      ],
+      s3Buckets: s3Buckets.map((b) => ({
+        name: b.name,
+        region: b.region ?? active.region,
+      })),
+      cloudFrontDistributions: distributions.map((d) => ({
+        id: d.Id ?? '',
+        domainName: d.DomainName ?? '',
+        status: d.Status ?? '',
+        aliases: d.Aliases?.Items ?? [],
+      })),
+      usEast1Certificates: usEast1Certs.map((c) => ({
+        arn: c.CertificateArn ?? '',
+        domainName: c.DomainName ?? '',
+        status: c.Status ?? '',
+      })),
+      route53Zones: route53Zones.map((z) => ({
+        id: z.Id ?? '',
+        name: z.Name ?? '',
+      })),
+      iamRoles: iamRoles.map((r) => ({
+        name: r.RoleName ?? '',
+        arn: r.Arn ?? '',
+      })),
+    });
+  }
+
+  // 9. Save React Frontend YAML template (never persists API keys or GitHub tokens)
+  if (method === 'POST' && path === '/api/react-frontend/templates') {
+    const body = parseJsonBody<{ templateName: string; template: Record<string, unknown> }>(bodyText);
+    const safeName = body.templateName.replace(/[^a-zA-Z0-9-_]/g, '-');
+    const outPath = join(ctx.configManager.getPaths().blueprints, 'applications', `${safeName}.frontend.yaml`);
+    writeFileSync(outPath, YAML.stringify(redactSensitiveData(body.template)), { encoding: 'utf8', mode: 0o600 });
+    return jsonResponse(201, { ok: true, path: outPath });
+  }
+
+  // 10. Provision React Frontend S3 (private + OAC) + CloudFront + Optional Domain/ACM + OIDC Role
+  if (method === 'POST' && path === '/api/react-frontend/provision') {
+    const body = parseJsonBody<ReactFrontendTemplateConfig>(bodyText);
+    const orchestrator = new ReactFrontendOrchestrator(ctx.clients, ctx.configManager);
+    const result = await runLoggedApiOperation({
+      ctx,
+      operation: 'ProvisionReactFrontendStack',
+      resourceType: 's3',
+      resourceId: body.s3?.bucketName ?? body.appName,
+      changesSummary: {
+        appName: body.appName,
+        region: body.region,
+        s3BucketName: body.s3?.bucketName,
+        existingDistributionId: body.cloudFront?.existingDistributionId ?? null,
+        domainEnabled: body.domain?.enabled ?? false,
+        hostname: body.domain?.hostname ?? null,
+        certificateMode: body.domain?.certificateMode ?? 'none',
+      },
+      fn: () => orchestrator.provision({ ...body, accountId: active.accountId }),
+    });
+    return jsonResponse(201, { ok: true, result });
   }
 
   return null;

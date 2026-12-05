@@ -11,6 +11,7 @@ const NAV_ITEMS = [
   { group: 'Monitor & Deploy' },
   { id: 'overview', label: 'Live Overview' },
   { id: 'bluegreen-github', label: 'Blue/Green EC2 + GitHub' },
+  { id: 'react-frontend', label: 'React S3 + CloudFront + GH' },
   { id: 'deploy', label: 'Deploy & Blueprints' },
   { id: 'discovery', label: 'Discovery & Import' },
   { id: 'reconcile', label: 'Update & Reconcile' },
@@ -122,6 +123,7 @@ async function renderPage() {
     switch (state.page) {
       case 'overview': return await viewOverview(main);
       case 'bluegreen-github': return await viewBlueGreenGitHub(main);
+      case 'react-frontend': return await viewReactFrontendGitHub(main);
       case 'deploy': return await viewDeployAndBlueprints(main);
       case 'discovery': return await viewDiscovery(main);
       case 'reconcile': return await viewReconcile(main);
@@ -190,8 +192,8 @@ async function viewBlueGreenGitHub(main) {
   const instanceTypes = ['t3.micro', 't3.small', 't3.medium', 't3.large', 't4g.micro', 't4g.small', 't4g.medium', 'm6i.large'];
 
   main.innerHTML =
-    '<div class="card"><h3><span>DotNet Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD</span>' + ghPill + '</h3>' +
-      '<p class="muted">Template matched to <code>.github/workflows/deploy.yml</code>. Each server gets its own isolated ECR, EC2 (Docker+SSM), Security Group, and Blue/Green Target Groups while sharing the selected ALB via host-header routing.</p>' +
+    '<div class="card"><h3><span>Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD (DotNet / PHP / Python)</span>' + ghPill + '</h3>' +
+      '<p class="muted">Templates matched to DotNet, PHP, and Python <code>.github/workflows/deploy.yml</code>. Each server gets its own isolated ECR, EC2 (Docker+SSM), Security Group, and Blue/Green Target Groups while sharing the selected ALB via host-header routing.</p>' +
       '<div class="form-grid">' +
         '<div class="field"><label>Select Template / Server Preset</label><select id="bg-preset" onchange="applyBgPreset()">' + presets.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('') + '</select></div>' +
         '<div class="field"><label>App Name (vars.APP_NAME)</label><input id="bg-app" /></div>' +
@@ -522,6 +524,349 @@ async function mergeGitHubBranchOnlyUi() {
         repoUrlOrSlug,
         token: document.getElementById('bg-gh-token').value || undefined,
         preferGhCli: document.getElementById('bg-gh-mode').value === 'gh',
+        base: tgt,
+        head: src,
+      }),
+    });
+    toast(res.message, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function viewReactFrontendGitHub(main) {
+  const boot = await api('/api/react-frontend/bootstrap');
+  window._rfBoot = boot;
+
+  const presets = [
+    ...boot.presets.map((p) => ({ id: p.id, label: p.label, data: p.defaults })),
+    ...boot.savedTemplates.map((t) => ({
+      id: t.templateId || t.appName,
+      label: 'Saved: ' + (t.templateId || t.appName),
+      data: {
+        appName: t.appName,
+        environment: t.environment,
+        region: t.region,
+        bucketName: (t.s3 && t.s3.bucketName) || '',
+        versioning: t.s3 ? t.s3.versioning !== false : true,
+        spaRoutingFallback: t.cloudFront ? t.cloudFront.spaRoutingFallback !== false : true,
+        domainEnabled: Boolean(t.domain && t.domain.enabled),
+        hostname: (t.domain && t.domain.hostname) || '',
+        certificateMode: (t.domain && t.domain.certificateMode) || 'none',
+        repoUrlOrSlug: (t.github && t.github.repoUrlOrSlug) || '',
+        sourceBranch: (t.github && t.github.sourceBranch) || 'setup',
+        targetBranch: (t.github && t.github.targetBranch) || 'main',
+        viteApiBaseUrl: (t.github && t.github.viteApiBaseUrl) || '',
+      },
+    })),
+  ];
+  window._rfPresets = presets;
+
+  const ghPill = boot.ghCliStatus.authenticated
+    ? '<span class="badge ok">gh CLI Authenticated (Will use gh CLI automatically)</span>'
+    : boot.ghCliStatus.installed
+      ? '<span class="badge warn-b">gh CLI installed (not logged in) — enter PAT or run gh auth login</span>'
+      : '<span class="badge warn-b">gh CLI not installed — enter GitHub PAT (in-memory only)</span>';
+
+  main.innerHTML =
+    '<div class="card"><h3><span>React Frontend S3 + CloudFront (OAC) + Optional Domain & GitHub CI/CD</span>' + ghPill + '</h3>' +
+      '<p class="muted">Matched to <code>frontend/react/.github/workflows/deploy.yml</code>. Provisions a private S3 bucket, CloudFront Distribution with Origin Access Control (OAC), optional custom domain + <code>us-east-1</code> ACM certificate (or default CloudFront cert), GitHub OIDC role, secrets/variables, and branch merge.</p>' +
+      '<div class="form-grid">' +
+        '<div class="field"><label>Select Frontend Template</label><select id="rf-preset" onchange="applyRfPreset()">' + presets.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label>App Name</label><input id="rf-app" /></div>' +
+        '<div class="field"><label>Environment</label><select id="rf-env"><option value="production">production</option><option value="staging">staging</option><option value="development">development</option><option value="sandbox">sandbox</option></select></div>' +
+        '<div class="field"><label>AWS Region (vars.AWS_REGION)</label><select id="rf-region">' + boot.regions.map((r) => '<option value="' + esc(r) + '">' + esc(r) + '</option>').join('') + '</select></div>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="grid-2">' +
+      '<div class="card"><h3>1. Private S3 Bucket & CloudFront (OAC)</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>S3 Bucket Mode</label><select id="rf-s3-mode" onchange="onRfS3ModeChange()"><option value="new">Create New Private S3 Bucket (OAC)</option>' + boot.s3Buckets.map((b) => '<option value="reuse:' + esc(b.name) + '">Reuse: ' + esc(b.name + ' (' + b.region + ')') + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>S3 Bucket Name (secrets.AWS_S3_BUCKET)</label><input id="rf-s3-name" /></div>' +
+          '<div class="field"><label>S3 Versioning</label><select id="rf-s3-ver"><option value="true">Enabled</option><option value="false">Disabled</option></select></div>' +
+          '<div class="field"><label>CloudFront Distribution</label><select id="rf-cf-existing"><option value="">Create New Distribution (Private S3 + OAC)</option>' + boot.cloudFrontDistributions.map((d) => '<option value="' + esc(d.id) + '">Reuse: ' + esc(d.id + ' (' + (d.aliases.join(', ') || d.domainName) + ')') + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>SPA Fallback (403/404 -> /index.html)</label><select id="rf-cf-spa"><option value="true">Enabled (React Router SPA)</option><option value="false">Disabled</option></select></div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card"><h3>2. Optional Custom Domain & Certificate (us-east-1 ACM)</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>Domain Mapping</label><select id="rf-domain-enabled" onchange="onRfDomainToggle()"><option value="false">No Custom Domain (Use *.cloudfront.net)</option><option value="true">Map Custom Domain</option></select></div>' +
+          '<div class="field"><label>Custom Hostname (e.g. app.example.com)</label><input id="rf-domain" placeholder="app.example.com" /></div>' +
+          '<div class="field"><label>Certificate Mode (CloudFront)</label><select id="rf-cert-mode" onchange="onRfCertModeChange()"><option value="none">No Custom Certificate (CloudFront Default Cert)</option><option value="existing-us-east-1">Use Existing us-east-1 ACM Certificate</option><option value="request-us-east-1">Request New us-east-1 ACM Certificate</option></select></div>' +
+          '<div class="field" id="rf-acm-wrap"><label>Existing us-east-1 ACM Certificate</label><select id="rf-acm-arn"><option value="">-- Select ISSUED us-east-1 Certificate --</option>' + boot.usEast1Certificates.map((c) => '<option value="' + esc(c.arn) + '">' + esc(c.domainName + ' [' + c.status + ']') + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>Route 53 Hosted Zone (optional Alias + DNS validation)</label><select id="rf-r53"><option value="">External DNS (Show CNAME target)</option>' + boot.route53Zones.map((z) => '<option value="' + esc(z.id) + '">' + esc(z.name) + '</option>').join('') + '</select></div>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="grid-2">' +
+      '<div class="card"><h3>3. GitHub Repository, Vite Env & OIDC Role</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>GitHub Repo URL or owner/repo</label><input id="rf-gh-repo" /></div>' +
+          '<div class="field"><label>GitHub Auth Method</label><select id="rf-gh-mode"><option value="gh"' + (boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use local gh CLI (when authenticated)</option><option value="pat"' + (!boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use GitHub PAT (in-memory only)</option></select></div>' +
+          '<div class="field"><label>GitHub Token / PAT (optional if gh logged in)</label><input id="rf-gh-token" type="password" placeholder="ghp_... (never saved)" /></div>' +
+          '<div class="field"><label>AWS_ROLE_ARN (GitHub OIDC)</label><select id="rf-oidc-role"><option value="">Create Scoped S3+CloudFront OIDC Role</option>' + boot.iamRoles.map((r) => '<option value="' + esc(r.arn) + '">Reuse: ' + esc(r.name) + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label>vars.VITE_API_BASE_URL</label><input id="rf-vite-url" placeholder="https://api.example.com" /></div>' +
+          '<div class="field"><label>secrets.VITE_API_KEY (optional, in-memory only)</label><input id="rf-vite-key" type="password" placeholder="Optional Vite API key (never saved)" /></div>' +
+          '<div class="field"><label>Source Branch (to merge)</label><select id="rf-src-branch"><option value="setup">setup</option><option value="main">main</option></select></div>' +
+          '<div class="field"><label>Target Branch (triggers deploy.yml)</label><select id="rf-tgt-branch"><option value="main">main</option><option value="setup">setup</option></select></div>' +
+        '</div>' +
+        '<div class="row-actions">' +
+          '<button onclick="loadRfBranches()">Fetch GitHub Branches</button>' +
+          '<button onclick="saveRfTemplateUi()">Save Reusable Template</button>' +
+          '<button class="primary" onclick="provisionRfAwsUi()">Step 1: Provision S3 + CloudFront</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card"><h3>4. GitHub Secrets & Variables Preview (deploy.yml)</h3>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>secrets.AWS_ROLE_ARN</label><input id="rf-sec-role" /></div>' +
+          '<div class="field"><label>secrets.AWS_S3_BUCKET</label><input id="rf-sec-bucket" /></div>' +
+          '<div class="field"><label>secrets.CLOUDFRONT_DISTRIBUTION_ID</label><input id="rf-sec-cfid" /></div>' +
+          '<div class="field"><label>secrets.VITE_API_KEY (if provided)</label><input id="rf-sec-apikey" type="password" /></div>' +
+          '<div class="field"><label>vars.AWS_REGION</label><input id="rf-var-region" value="' + esc(boot.session.region) + '" /></div>' +
+          '<div class="field"><label>vars.VITE_API_BASE_URL</label><input id="rf-var-apiurl" /></div>' +
+        '</div>' +
+        '<div class="row-actions">' +
+          '<button class="primary" onclick="pushRfGitHubSecretsUi(false)">Step 2: Push Secrets & Variables to GitHub</button>' +
+          '<button class="warn" onclick="pushRfGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars & Merge Branch</button>' +
+          '<button onclick="mergeRfGitHubBranchOnlyUi()">Step 3 Only: Merge Branch</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div id="rf-out"></div>';
+
+  applyRfPreset();
+}
+
+function onRfS3ModeChange() {
+  const mode = document.getElementById('rf-s3-mode').value;
+  if (mode.startsWith('reuse:')) {
+    const bucket = mode.slice(6);
+    document.getElementById('rf-s3-name').value = bucket;
+    document.getElementById('rf-sec-bucket').value = bucket;
+  }
+}
+
+function onRfDomainToggle() {
+  const enabled = document.getElementById('rf-domain-enabled').value === 'true';
+  document.getElementById('rf-domain').disabled = !enabled;
+  document.getElementById('rf-cert-mode').disabled = !enabled;
+  if (!enabled) {
+    document.getElementById('rf-cert-mode').value = 'none';
+  }
+  onRfCertModeChange();
+}
+
+function onRfCertModeChange() {
+  const enabled = document.getElementById('rf-domain-enabled').value === 'true';
+  const mode = document.getElementById('rf-cert-mode').value;
+  const acmSel = document.getElementById('rf-acm-arn');
+  acmSel.disabled = !enabled || mode !== 'existing-us-east-1';
+}
+
+function applyRfPreset() {
+  const id = document.getElementById('rf-preset').value;
+  const preset = (window._rfPresets || []).find((p) => p.id === id);
+  if (!preset) return;
+  const d = preset.data;
+  document.getElementById('rf-app').value = d.appName || '';
+  document.getElementById('rf-env').value = d.environment || 'production';
+  if (d.region) document.getElementById('rf-region').value = d.region;
+  document.getElementById('rf-s3-name').value = d.bucketName || d.appName || '';
+  document.getElementById('rf-sec-bucket').value = d.bucketName || d.appName || '';
+  document.getElementById('rf-s3-ver').value = String(d.versioning !== false);
+  document.getElementById('rf-cf-spa').value = String(d.spaRoutingFallback !== false);
+  document.getElementById('rf-domain-enabled').value = d.domainEnabled ? 'true' : 'false';
+  document.getElementById('rf-domain').value = d.hostname || '';
+  document.getElementById('rf-cert-mode').value = d.certificateMode || 'none';
+  document.getElementById('rf-gh-repo').value = d.repoUrlOrSlug || '';
+  document.getElementById('rf-vite-url').value = d.viteApiBaseUrl || '';
+  document.getElementById('rf-var-apiurl').value = d.viteApiBaseUrl || '';
+  document.getElementById('rf-var-region').value = document.getElementById('rf-region').value;
+
+  const domain = d.hostname || '';
+  const r53Sel = document.getElementById('rf-r53');
+  r53Sel.value = '';
+  for (const opt of r53Sel.options) {
+    const zName = opt.textContent.replace(/\.$/, '');
+    if (zName && (domain === zName || domain.endsWith('.' + zName))) {
+      r53Sel.value = opt.value;
+      break;
+    }
+  }
+  onRfDomainToggle();
+}
+
+async function loadRfBranches() {
+  try {
+    const repoUrlOrSlug = document.getElementById('rf-gh-repo').value;
+    const token = document.getElementById('rf-gh-token').value;
+    const preferGhCli = document.getElementById('rf-gh-mode').value === 'gh';
+    const res = await api('/api/github/branches', {
+      method: 'POST',
+      body: JSON.stringify({ repoUrlOrSlug, token: token || undefined, preferGhCli }),
+    });
+    const opts = res.branches.map((b) => '<option value="' + esc(b) + '">' + esc(b) + '</option>').join('');
+    document.getElementById('rf-src-branch').innerHTML = opts;
+    document.getElementById('rf-tgt-branch').innerHTML = opts;
+    if (res.branches.includes('setup')) document.getElementById('rf-src-branch').value = 'setup';
+    if (res.branches.includes('main')) document.getElementById('rf-tgt-branch').value = 'main';
+    toast('Loaded ' + res.branches.length + ' branch(es) from ' + res.owner + '/' + res.repo, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function saveRfTemplateUi() {
+  try {
+    const appName = document.getElementById('rf-app').value.trim();
+    await api('/api/react-frontend/templates', {
+      method: 'POST',
+      body: JSON.stringify({
+        templateName: appName,
+        template: {
+          templateId: appName,
+          appName,
+          environment: document.getElementById('rf-env').value,
+          region: document.getElementById('rf-region').value,
+          s3: {
+            bucketName: document.getElementById('rf-s3-name').value.trim(),
+            useExisting: document.getElementById('rf-s3-mode').value.startsWith('reuse:'),
+            versioning: document.getElementById('rf-s3-ver').value === 'true',
+          },
+          cloudFront: {
+            spaRoutingFallback: document.getElementById('rf-cf-spa').value === 'true',
+          },
+          domain: {
+            enabled: document.getElementById('rf-domain-enabled').value === 'true',
+            hostname: document.getElementById('rf-domain').value.trim() || undefined,
+            certificateMode: document.getElementById('rf-cert-mode').value,
+          },
+          github: {
+            repoUrlOrSlug: document.getElementById('rf-gh-repo').value.trim(),
+            sourceBranch: document.getElementById('rf-src-branch').value,
+            targetBranch: document.getElementById('rf-tgt-branch').value,
+            viteApiBaseUrl: document.getElementById('rf-vite-url').value.trim() || undefined,
+            createOidcRole: !document.getElementById('rf-oidc-role').value,
+          },
+        },
+      }),
+    });
+    toast('Saved reusable template "' + appName + '.frontend.yaml"', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function provisionRfAwsUi() {
+  try {
+    const s3Mode = document.getElementById('rf-s3-mode').value;
+    const useExistingS3 = s3Mode.startsWith('reuse:');
+    const bucketName = useExistingS3 ? s3Mode.slice(6) : document.getElementById('rf-s3-name').value.trim();
+    const roleChoice = document.getElementById('rf-oidc-role').value;
+    const domainEnabled = document.getElementById('rf-domain-enabled').value === 'true';
+    const certMode = domainEnabled ? document.getElementById('rf-cert-mode').value : 'none';
+    const viteKey = document.getElementById('rf-vite-key').value.trim();
+
+    const payload = {
+      templateId: document.getElementById('rf-preset').value,
+      appName: document.getElementById('rf-app').value.trim(),
+      environment: document.getElementById('rf-env').value,
+      region: document.getElementById('rf-region').value,
+      s3: {
+        bucketName,
+        useExisting: useExistingS3,
+        versioning: document.getElementById('rf-s3-ver').value === 'true',
+      },
+      cloudFront: {
+        existingDistributionId: document.getElementById('rf-cf-existing').value || undefined,
+        spaRoutingFallback: document.getElementById('rf-cf-spa').value === 'true',
+      },
+      domain: {
+        enabled: domainEnabled,
+        hostname: domainEnabled ? (document.getElementById('rf-domain').value.trim() || undefined) : undefined,
+        certificateMode: certMode,
+        existingAcmCertArn: certMode === 'existing-us-east-1' ? (document.getElementById('rf-acm-arn').value || undefined) : undefined,
+        route53HostedZoneId: document.getElementById('rf-r53').value || undefined,
+      },
+      github: {
+        repoUrlOrSlug: document.getElementById('rf-gh-repo').value.trim(),
+        sourceBranch: document.getElementById('rf-src-branch').value,
+        targetBranch: document.getElementById('rf-tgt-branch').value,
+        viteApiBaseUrl: document.getElementById('rf-vite-url').value.trim() || undefined,
+        viteApiKey: viteKey || undefined,
+        existingAwsRoleArn: roleChoice || undefined,
+        createOidcRole: !roleChoice,
+      },
+    };
+
+    toast('Provisioning private S3 bucket, OAC, CloudFront & OIDC role...', 'info');
+    const res = await api('/api/react-frontend/provision', { method: 'POST', body: JSON.stringify(payload) });
+    const r = res.result;
+    document.getElementById('rf-sec-role').value = r.githubSecrets.AWS_ROLE_ARN;
+    document.getElementById('rf-sec-bucket').value = r.githubSecrets.AWS_S3_BUCKET;
+    document.getElementById('rf-sec-cfid').value = r.githubSecrets.CLOUDFRONT_DISTRIBUTION_ID;
+    document.getElementById('rf-sec-apikey').value = r.githubSecrets.VITE_API_KEY || viteKey || '';
+    document.getElementById('rf-var-region').value = r.githubVariables.AWS_REGION;
+    document.getElementById('rf-var-apiurl').value = r.githubVariables.VITE_API_BASE_URL || '';
+
+    document.getElementById('rf-out').innerHTML =
+      '<div class="card"><h3>Provisioned React Frontend (' + esc(r.appName) + ')</h3><p class="muted">' + esc(r.dnsStatus) + '</p><pre class="codebox">' + esc(JSON.stringify(r, null, 2)) + '</pre></div>';
+    toast('S3 + CloudFront provisioned! Review secrets and click Step 2.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function pushRfGitHubSecretsUi(alsoMerge) {
+  try {
+    const repoUrlOrSlug = document.getElementById('rf-gh-repo').value.trim();
+    const token = document.getElementById('rf-gh-token').value;
+    const preferGhCli = document.getElementById('rf-gh-mode').value === 'gh';
+    const src = document.getElementById('rf-src-branch').value;
+    const tgt = document.getElementById('rf-tgt-branch').value;
+    if (alsoMerge && !confirm('Push secrets/variables AND merge "' + src + '" -> "' + tgt + '" on ' + repoUrlOrSlug + '?')) {
+      return;
+    }
+
+    const secrets = {
+      AWS_ROLE_ARN: document.getElementById('rf-sec-role').value.trim(),
+      AWS_S3_BUCKET: document.getElementById('rf-sec-bucket').value.trim(),
+      CLOUDFRONT_DISTRIBUTION_ID: document.getElementById('rf-sec-cfid').value.trim(),
+    };
+    const apiKey = document.getElementById('rf-sec-apikey').value.trim();
+    if (apiKey) secrets.VITE_API_KEY = apiKey;
+
+    const variables = {
+      AWS_REGION: document.getElementById('rf-var-region').value.trim(),
+    };
+    const apiUrl = document.getElementById('rf-var-apiurl').value.trim();
+    if (apiUrl) variables.VITE_API_BASE_URL = apiUrl;
+
+    const res = await api('/api/github/configure', {
+      method: 'POST',
+      body: JSON.stringify({
+        repoUrlOrSlug,
+        token: token || undefined,
+        preferGhCli,
+        secrets,
+        variables,
+        mergeBranch: alsoMerge ? { base: tgt, head: src } : undefined,
+      }),
+    });
+
+    document.getElementById('rf-out').innerHTML = '<div class="card"><h3>GitHub Configuration Result (' + esc(res.secretsRes.method) + ')</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
+    toast('GitHub secrets & variables updated via ' + res.secretsRes.method + (res.mergeRes ? ' + merged!' : '!'), 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function mergeRfGitHubBranchOnlyUi() {
+  const repoUrlOrSlug = document.getElementById('rf-gh-repo').value.trim();
+  const src = document.getElementById('rf-src-branch').value;
+  const tgt = document.getElementById('rf-tgt-branch').value;
+  if (!confirm('Merge branch "' + src + '" into "' + tgt + '" on ' + repoUrlOrSlug + '?')) return;
+  try {
+    const res = await api('/api/github/merge', {
+      method: 'POST',
+      body: JSON.stringify({
+        repoUrlOrSlug,
+        token: document.getElementById('rf-gh-token').value || undefined,
+        preferGhCli: document.getElementById('rf-gh-mode').value === 'gh',
         base: tgt,
         head: src,
       }),
