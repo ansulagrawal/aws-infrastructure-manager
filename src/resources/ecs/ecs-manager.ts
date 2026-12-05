@@ -12,8 +12,12 @@ import {
   RegisterTaskDefinitionCommand,
   DescribeTaskDefinitionCommand,
   ListTaskDefinitionsCommand,
+  ListTasksCommand,
+  DescribeTasksCommand,
+  StopTaskCommand,
   Cluster,
   Service,
+  Task,
   TaskDefinition,
   ContainerDefinition,
 } from '@aws-sdk/client-ecs';
@@ -278,6 +282,44 @@ export class EcsManager {
       return desc.services ?? [];
     } catch (error) {
       throw classifyAwsError(error, `List ECS services in ${clusterName}`);
+    }
+  }
+
+  public async listServiceTasks(
+    clusterName: string,
+    serviceName: string,
+    desiredStatus: 'RUNNING' | 'STOPPED' = 'RUNNING',
+  ): Promise<Task[]> {
+    try {
+      const listed = await this.ecs.send(
+        new ListTasksCommand({
+          cluster: clusterName,
+          serviceName,
+          desiredStatus,
+        }),
+      );
+      const arns = listed.taskArns ?? [];
+      if (arns.length === 0) return [];
+      const desc = await this.ecs.send(
+        new DescribeTasksCommand({ cluster: clusterName, tasks: arns }),
+      );
+      return desc.tasks ?? [];
+    } catch (error) {
+      throw classifyAwsError(error, `List ${desiredStatus} tasks for ${serviceName}`);
+    }
+  }
+
+  public async stopTask(clusterName: string, taskArn: string, reason?: string): Promise<void> {
+    try {
+      await this.ecs.send(
+        new StopTaskCommand({
+          cluster: clusterName,
+          task: taskArn,
+          reason: reason ?? 'Stopped via aws-infrastructure-manager',
+        }),
+      );
+    } catch (error) {
+      throw classifyAwsError(error, `Stop ECS task ${taskArn}`);
     }
   }
 

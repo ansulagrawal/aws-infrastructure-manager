@@ -13,6 +13,7 @@ import { ECS_TASK_EXECUTION_MANAGED_POLICY } from '../../permissions/permission-
 import { selectExistingVpc } from '../networking/networking-wizard.js';
 import { selectExistingSg } from '../security-groups/sg-wizard.js';
 import { connectRdsToEcsWizard } from '../../deployments/database-stack/database-stack-wizard.js';
+import { CloudWatchLogsManager } from '../cloudwatch/logs-manager.js';
 
 export async function runEcsWizard(ctx: AppContext): Promise<void> {
   const ecsMgr = new EcsManager(
@@ -26,6 +27,7 @@ export async function runEcsWizard(ctx: AppContext): Promise<void> {
       message: 'Amazon ECS (Fargate) Management:',
       options: [
         { value: 'list-clusters', label: 'Discover ECS Clusters & Services' },
+        { value: 'debug-tasks', label: 'Inspect Running & Stopped Tasks (Exit Reasons / Logs / Stop)' },
         { value: 'create-cluster', label: 'Create ECS Cluster' },
         { value: 'create-service', label: 'Register Task Definition & Create Fargate Service' },
         { value: 'update-service', label: 'Update ECS Service (Image / CPU-Mem / Desired Count / Rollback)' },
@@ -71,6 +73,11 @@ export async function runEcsWizard(ctx: AppContext): Promise<void> {
           ]),
         );
       }
+      continue;
+    }
+
+    if (action === 'debug-tasks') {
+      await debugEcsTasksFlow(ctx, ecsMgr);
       continue;
     }
 
@@ -443,5 +450,83 @@ async function updateEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
       fn: () => ecsMgr.updateService({ clusterName, serviceName, forceNewDeployment: true }),
     });
     showSuccess(`Rolling restart completed for ${serviceName}`);
+  }
+}
+
+async function debugEcsTasksFlow(ctx: AppContext, ecsMgr: EcsManager): Promise<void> {
+  const clusterName = await selectClusterName(ecsMgr);
+  const services = await ecsMgr.listServices(clusterName);
+  if (services.length === 0) {
+    showInfo('No services in this cluster.');
+    return;
+  }
+  const serviceName = await promptSelect({
+    message: 'Select ECS Service to inspect tasks:',
+    options: services.map((s) => ({ value: s.serviceName ?? '', label: s.serviceName ?? '' })),
+  });
+
+  const [running, stopped] = await Promise.all([
+    ecsMgr.listServiceTasks(clusterName, serviceName, 'RUNNING'),
+    ecsMgr.listServiceTasks(clusterName, serviceName, 'STOPPED'),
+  ]);
+
+  showTable(
+    `Running Tasks (${serviceName})`,
+    ['Task ID', 'Last Status', 'Health', 'Private IP', 'Started'],
+    running.map((t) => [
+      t.taskArn?.split('/').pop(),
+      t.lastStatus,
+      t.healthStatus,
+      t.containers?.[0]?.networkInterfaces?.[0]?.privateIpv4Address ?? '-',
+      t.startedAt?.toISOString().slice(0, 19) ?? '-',
+    ]),
+  );
+
+  if (stopped.length > 0) {
+    showTable(
+      `Recently Stopped Tasks (${serviceName})`,
+      ['Task ID', 'Stop Code', 'Stopped Reason', 'Exit Code'],
+      stopped.map((t) => [
+        t.taskArn?.split('/').pop(),
+        t.stopCode ?? '-',
+        t.stoppedReason ?? '-',
+        t.containers?.[0]?.exitCode ?? '-',
+      ]),
+    );
+  }
+
+  const next = await promptSelect({
+    message: 'Task action:',
+    options: [
+      { value: 'logs', label: `Query CloudWatch logs (/ecs/${serviceName})` },
+      ...(running.length > 0 ? [{ value: 'stop', label: 'Stop a running task (triggers ECS replacement)' }] : []),
+      { value: 'back', label: 'Back' },
+    ],
+  });
+
+  if (next === 'logs') {
+    const logsMgr = new CloudWatchLogsManager(ctx.clients.cloudWatchLogs());
+    const svc = services.find((s) => s.serviceName === serviceName);
+    const td = svc?.taskDefinition ? await ecsMgr.describeTaskDefinition(svc.taskDefinition) : null;
+    const logGroup =
+      td?.containerDefinitions?.[0]?.logConfiguration?.options?.['awslogs-group'] ?? `/ecs/${serviceName}`;
+    const events = await logsMgr.queryLogs({ logGroupName: logGroup, minutesBack: 30, limit: 50 });
+    for (const ev of events) {
+      console.log(`${ev.timestamp ? new Date(ev.timestamp).toISOString().slice(11, 23) : ''} ${ev.message?.trimEnd()}`);
+    }
+  } else if (next === 'stop' && running.length > 0) {
+    const taskArn = await promptSelect({
+      message: 'Select task to stop:',
+      options: running.map((t) => ({ value: t.taskArn ?? '', label: t.taskArn?.split('/').pop() ?? '' })),
+    });
+    if (await promptConfirm(`Stop task ${taskArn.split('/').pop()}?`, false)) {
+      await ctx.executor.execute({
+        operation: 'StopEcsTask',
+        resourceType: 'ecs-service',
+        resourceId: taskArn,
+        fn: () => ecsMgr.stopTask(clusterName, taskArn),
+      });
+      showSuccess('Task stop requested.');
+    }
   }
 }
