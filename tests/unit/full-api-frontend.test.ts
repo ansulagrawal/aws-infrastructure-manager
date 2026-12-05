@@ -8,6 +8,7 @@ import { AppLogger } from '../../src/core/logger.js';
 import { AwsSession } from '../../src/core/aws-session.js';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
 import { createDashboardRouteHandler } from '../../src/dashboard/server.js';
+import { renderDashboardClientScript } from '../../src/dashboard/ui-app.js';
 
 describe('Full-Fledged Local Backend API & Frontend SPA', () => {
   let tempDir: string;
@@ -184,5 +185,19 @@ describe('Full-Fledged Local Backend API & Frontend SPA', () => {
       }),
     );
     expect(untrack.statusCode).toBe(200);
+  });
+
+  it('validates generated SPA JavaScript syntax and blocks cross-origin mutating requests', async () => {
+    expect(() => new Function(renderDashboardClientScript())).not.toThrow();
+
+    const { handle } = setupTestHandler();
+    const csrfBlocked = await handle(
+      'POST',
+      '/api/region',
+      JSON.stringify({ region: 'us-east-1' }),
+      { origin: 'https://evil.example.com' },
+    );
+    expect(csrfBlocked.statusCode).toBe(403);
+    expect(JSON.parse(csrfBlocked.body).code).toBe('SAFETY_VIOLATION');
   });
 });

@@ -151,5 +151,42 @@ describe('Phase 8 Dependency Engine & CloudFormation Orchestration', () => {
     expect(resources['EcsCluster']).toBeUndefined();
     expect(resources['AppEcrRepository']).toBeUndefined();
     expect(resources['EcsService']).toBeDefined();
+
+    // Missing required subnets on existing VPC throws ValidationError
+    expect(() =>
+      generateApplicationStackTemplate({
+        blueprint: bp,
+        availabilityZones: ['us-east-1a', 'us-east-1b'],
+        existing: { vpcId: 'vpc-0999' },
+      }),
+    ).toThrow(/requires at least 2 publicSubnetIds/);
+  });
+
+  it('generates Aurora DBCluster + writer instance for aurora-postgresql blueprints', () => {
+    const bp = applicationBlueprintSchema.parse({
+      application: { name: 'ledger-api', environment: 'production', region: 'ap-south-1' },
+      network: { useExistingVpc: false, preset: 'simple', alb: { enabled: false } },
+      compute: {
+        type: 'ecs-fargate',
+        image: { repository: 'ledger-api', tag: 'v1' },
+        cpu: 512,
+        memory: 1024,
+        desiredCount: 2,
+        containerPort: 3000,
+      },
+      database: {
+        enabled: true,
+        engine: 'aurora-postgresql',
+        instanceClass: 'db.r6g.large',
+      },
+    });
+
+    const cfn = generateApplicationStackTemplate({
+      blueprint: bp,
+      availabilityZones: ['ap-south-1a', 'ap-south-1b'],
+    });
+    const resources = cfn.template['Resources'] as Record<string, { Type: string }>;
+    expect(resources['AppDatabaseCluster']?.Type).toBe('AWS::RDS::DBCluster');
+    expect(resources['AppDatabaseWriter']?.Type).toBe('AWS::RDS::DBInstance');
   });
 });
