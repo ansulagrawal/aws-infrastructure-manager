@@ -53,7 +53,14 @@ Start the **Full Local Web Control Plane & Backend API** (bound to `127.0.0.1:43
 bun run dashboard
 ```
 
-The Web Control Plane exposes all CLI capabilities (Complete Stack Deployments, Blueprint Validation & CloudFormation Change Sets, Discovery & Import, Live Reconciliation, Dependency-Safe Deletion with Account + Typed Confirmation, S3 & IAM Policy Merger, VPC/SG, EC2, RDS & RDS-ECS Wiring, ECS Fargate & Task Debugger, ECR, ALB/Target Groups/ACM/Route 53, Lambda, CloudWatch Logs, Secrets Manager & SSM, SQS/SNS, CloudFront, Audit History & Settings) through local REST endpoints backed by AWS SDK v3.
+The Web Control Plane exposes all CLI capabilities (Complete Stack Deployments, **Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD Template Engine**, Blueprint Validation & CloudFormation Change Sets, Discovery & Import, Live Reconciliation, Dependency-Safe Deletion with Account + Typed Confirmation, S3 & IAM Policy Merger, VPC/SG, EC2, RDS & RDS-ECS Wiring, ECS Fargate & Task Debugger, ECR, ALB/Target Groups/ACM/Route 53, Lambda, CloudWatch Logs, Secrets Manager & SSM, SQS/SNS, CloudFront, Audit History & Settings) through local REST endpoints backed by AWS SDK v3.
+
+### Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD Template
+
+Under **Blue/Green EC2 + GitHub** in the dashboard (`blueprints/acme-crm-api.bluegreen.yaml`, `blueprints/acme-core-api.bluegreen.yaml`), every resource is selectable from live AWS/GitHub discovery:
+- Reuses an existing shared ALB (e.g. `shared-app-lb`) with host-header routing (`crm.api.example.com`, `api.example.com`) and weighted Blue/Green Target Groups (`BLUE=100`, `GREEN=0`).
+- Provisions isolated ECR repo, Security Group (allowing `BLUE_PORT`/`GREEN_PORT` only from the ALB SG), EC2 instance (Docker + SSM bootstrap), Blue/Green Target Groups, and scoped GitHub OIDC IAM Role (`AWS_ROLE_ARN`).
+- Pushes all required `deploy.yml` secrets (`AWS_ROLE_ARN`, `AWS_REGION`, `AWS_ACCOUNT_ID`, `ECR_REPOSITORY`, `EC2_INSTANCE_ID`, `BLUE_TG_ARN`, `GREEN_TG_ARN`, `LISTENER_RULE_ARN`) and variables (`APP_NAME`, `BLUE_PORT`, `GREEN_PORT`, `CONTAINER_PORT`, `HEALTH_PATH`) using your local **`gh` CLI session** when authenticated (or an in-memory GitHub PAT fallback), and merges `setup` → `main`.
 
 Type-check and run unit tests:
 
