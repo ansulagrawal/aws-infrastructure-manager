@@ -11,6 +11,9 @@
     "dev": "bun run src/index.ts",
     "dashboard": "bun run src/dashboard/cli.ts",
     "start": "bun run src/index.ts",
+    "lint": "biome check src tests",
+    "format": "biome format --write src tests",
+    "check": "biome check --write src tests && tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -52,6 +55,7 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
     "@types/diff": "^7.0.0",
     "@types/libsodium-wrappers": "^0.8.2",
     "@types/node": "^22.10.0",
