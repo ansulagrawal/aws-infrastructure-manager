@@ -27,6 +27,9 @@ export async function runLiveOverviewWizard(ctx: AppContext): Promise<void> {
       ['ECS Clusters / Services', `${overview.summary.ecsClustersCount} cluster(s) / ${overview.summary.ecsServicesCount} service(s)`],
       ['ECS Running Tasks', overview.summary.ecsRunningTasksCount],
       ['RDS Databases', overview.summary.rdsInstancesCount],
+      ['Lambda Functions', overview.summary.lambdaFunctionsCount],
+      ['SQS Queues / SNS Topics', `${overview.summary.sqsQueuesCount} queue(s) / ${overview.summary.snsTopicsCount} topic(s)`],
+      ['CloudFront Distributions', overview.summary.cloudFrontDistributionsCount],
       ['Application Load Balancers', overview.summary.albCount],
       ['S3 Buckets (Account)', overview.summary.s3BucketsCount],
       ['VPCs (Region)', overview.summary.vpcsCount],
@@ -99,6 +102,42 @@ export async function runLiveOverviewWizard(ctx: AppContext): Promise<void> {
         'Managed CloudFormation Stacks',
         ['Stack Name', 'Status', 'Last Updated'],
         overview.cloudFormationStacks.map((st) => [st.stackName, st.status, st.lastUpdated]),
+      );
+    }
+
+    if (overview.lambdaFunctions.length > 0) {
+      showTable(
+        'AWS Lambda Functions',
+        ['Name', 'Runtime', 'Memory (MB)', 'Timeout (s)'],
+        overview.lambdaFunctions.map((f) => [f.name, f.runtime, f.memoryMb, f.timeoutSec]),
+      );
+    }
+
+    if (overview.sqsQueues.length > 0 || overview.snsTopics.length > 0) {
+      showTable(
+        'SQS Queues',
+        ['Queue', 'Type', 'Available', 'In-Flight', 'DLQ'],
+        overview.sqsQueues.map((q) => [
+          q.name,
+          q.isFifo ? 'FIFO' : 'Standard',
+          q.messagesAvailable,
+          q.messagesInFlight,
+          q.hasDlq ? 'Yes' : 'No',
+        ]),
+      );
+    }
+
+    if (overview.cloudFrontDistributions.length > 0) {
+      showTable(
+        'CloudFront Distributions',
+        ['ID', 'Domain', 'Aliases', 'Status', 'Enabled'],
+        overview.cloudFrontDistributions.map((cf) => [
+          cf.id,
+          cf.domainName,
+          cf.aliases.join(', ') || '-',
+          cf.status,
+          cf.enabled ? 'Yes' : 'No',
+        ]),
       );
     }
 

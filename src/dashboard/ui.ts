@@ -218,8 +218,9 @@ export function renderDashboardHtml(): string {
     let activeTab = 'all';
     const TAB_DEFS = [
       ['all', 'All Running Resources'],
-      ['compute', 'EC2 & ECS Fargate'],
-      ['network', 'ALB, Targets & VPCs'],
+      ['compute', 'EC2, ECS & Lambda'],
+      ['network', 'ALB, CloudFront & VPCs'],
+      ['messaging', 'SQS & SNS'],
       ['data', 'RDS & S3'],
       ['stacks', 'Stacks & Manifests'],
       ['history', 'Operation History'],
@@ -269,12 +270,12 @@ export function renderDashboardHtml(): string {
       const kpiItems = [
         ['Running EC2', s.runningEc2Count + ' / ' + s.totalEc2Count, 'running / total'],
         ['ECS Services', s.ecsServicesCount, s.ecsClustersCount + ' cluster(s), ' + s.ecsRunningTasksCount + ' running tasks'],
+        ['Lambda Functions', s.lambdaFunctionsCount || 0, 'in ' + d.session.region],
         ['RDS Databases', s.rdsInstancesCount, 'instances in ' + d.session.region],
-        ['ALBs', s.albCount, 'Application Load Balancers'],
+        ['ALBs & CloudFront', s.albCount + ' / ' + (s.cloudFrontDistributionsCount || 0), 'ALBs / CDN distributions'],
+        ['SQS & SNS', (s.sqsQueuesCount || 0) + ' / ' + (s.snsTopicsCount || 0), 'queues / topics'],
         ['S3 Buckets', s.s3BucketsCount, 'account-wide buckets'],
-        ['VPCs', s.vpcsCount, 'networks in ' + d.session.region],
-        ['Managed Stacks', s.managedStacksCount, 'CloudFormation stacks'],
-        ['Local Manifests', s.localDeploymentsCount, 'tracked applications'],
+        ['Managed Stacks', s.managedStacksCount, s.localDeploymentsCount + ' local manifest(s)'],
       ];
       document.getElementById('kpis').innerHTML = kpiItems.map(([label, val, sub]) =>
         '<div class="kpi"><div class="label">' + esc(label) + '</div><div class="value">' + esc(val) + '</div><div class="sub">' + esc(sub) + '</div></div>'
@@ -292,6 +293,9 @@ export function renderDashboardHtml(): string {
         parts.push(renderTable('EC2 Instances', ['Instance ID', 'Name', 'Type', 'State', 'Private IP', 'Public IP', 'AZ'],
           d.ec2Instances.map((x) => [esc(x.instanceId), esc(x.name), esc(x.instanceType), statusBadge(x.state), esc(x.privateIp), esc(x.publicIp), esc(x.availabilityZone)])
         ));
+        parts.push(renderTable('AWS Lambda Functions', ['Name', 'Runtime', 'Memory (MB)', 'Timeout (s)', 'Last Modified'],
+          (d.lambdaFunctions || []).map((f) => [esc(f.name), esc(f.runtime), esc(f.memoryMb), esc(f.timeoutSec), esc(f.lastModified)])
+        ));
       }
       if (activeTab === 'all' || activeTab === 'network') {
         parts.push(renderTable('Application Load Balancers & Target Health', ['Name', 'Scheme', 'State', 'DNS Name', 'Target Groups'],
@@ -305,8 +309,19 @@ export function renderDashboardHtml(): string {
               : '<span class="muted">None</span>'
           ])
         ));
+        parts.push(renderTable('CloudFront CDN Distributions', ['ID', 'Domain', 'Aliases', 'Status', 'Enabled'],
+          (d.cloudFrontDistributions || []).map((cf) => [esc(cf.id), esc(cf.domainName), esc((cf.aliases || []).join(', ') || '-'), statusBadge(cf.status), cf.enabled ? 'Yes' : 'No'])
+        ));
         parts.push(renderTable('VPCs', ['VPC ID', 'Name', 'CIDR', 'Default'],
           d.vpcs.map((v) => [esc(v.vpcId), esc(v.name), esc(v.cidrBlock), v.isDefault ? 'Yes' : 'No'])
+        ));
+      }
+      if (activeTab === 'all' || activeTab === 'messaging') {
+        parts.push(renderTable('SQS Queues', ['Name', 'Type', 'Available', 'In-Flight', 'DLQ'],
+          (d.sqsQueues || []).map((q) => [esc(q.name), q.isFifo ? 'FIFO' : 'Standard', esc(q.messagesAvailable), esc(q.messagesInFlight), q.hasDlq ? 'Yes' : 'No'])
+        ));
+        parts.push(renderTable('SNS Topics', ['Name', 'Topic ARN'],
+          (d.snsTopics || []).map((t) => [esc(t.name), esc(t.arn)])
         ));
       }
       if (activeTab === 'all' || activeTab === 'data') {

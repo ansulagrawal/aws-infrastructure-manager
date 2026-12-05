@@ -9,6 +9,9 @@ import { TargetGroupManager } from '../../resources/target-groups/target-group-m
 import { S3Manager } from '../../resources/s3/s3-manager.js';
 import { VpcManager } from '../../networking/vpc-manager.js';
 import { StackManager } from '../../orchestration/stack-manager.js';
+import { LambdaManager } from '../../resources/lambda/lambda-manager.js';
+import { SqsSnsManager } from '../../resources/messaging/sqs-sns-manager.js';
+import { CloudFrontManager } from '../../resources/cloudfront/cloudfront-manager.js';
 import { DeploymentManifest, OperationRecord } from '../../config/schemas/index.js';
 import { redactSensitiveData } from '../../utils/validation.js';
 
@@ -33,6 +36,10 @@ export interface LiveInfrastructureOverview {
     vpcsCount: number;
     managedStacksCount: number;
     localDeploymentsCount: number;
+    lambdaFunctionsCount: number;
+    sqsQueuesCount: number;
+    snsTopicsCount: number;
+    cloudFrontDistributionsCount: number;
   };
   ec2Instances: Array<{
     instanceId: string;
@@ -98,6 +105,31 @@ export interface LiveInfrastructureOverview {
   }>;
   localDeployments: DeploymentManifest[];
   recentOperations: OperationRecord[];
+  lambdaFunctions: Array<{
+    name: string;
+    runtime: string;
+    memoryMb: number;
+    timeoutSec: number;
+    lastModified: string;
+  }>;
+  sqsQueues: Array<{
+    name: string;
+    isFifo: boolean;
+    messagesAvailable: number;
+    messagesInFlight: number;
+    hasDlq: boolean;
+  }>;
+  snsTopics: Array<{
+    name: string;
+    arn: string;
+  }>;
+  cloudFrontDistributions: Array<{
+    id: string;
+    domainName: string;
+    aliases: string[];
+    status: string;
+    enabled: boolean;
+  }>;
   errors: string[];
 }
 
@@ -118,8 +150,11 @@ export async function collectLiveInfrastructureOverview(options: {
   const s3Mgr = new S3Manager((r) => clients.s3(r));
   const vpcMgr = new VpcManager(clients.ec2(region));
   const stackMgr = new StackManager(clients.cloudFormation(region));
+  const lambdaMgr = new LambdaManager(clients.lambda(region));
+  const sqsSnsMgr = new SqsSnsManager(clients.sqs(region), clients.sns(region));
+  const cfMgr = new CloudFrontManager(clients.cloudFront());
 
-  const [ec2Raw, clustersRaw, rdsRaw, albsRaw, tgsRaw, s3Raw, vpcsRaw, stacksRaw] = await Promise.all([
+  const [ec2Raw, clustersRaw, rdsRaw, albsRaw, tgsRaw, s3Raw, vpcsRaw, stacksRaw, lambdasRaw, queuesRaw, topicsRaw, cfRaw] = await Promise.all([
     ec2Mgr.listInstances().catch((e: Error) => {
       errors.push(`EC2: ${e.message}`);
       return [];
@@ -150,6 +185,22 @@ export async function collectLiveInfrastructureOverview(options: {
     }),
     stackMgr.listManagedStacks().catch((e: Error) => {
       errors.push(`CloudFormation: ${e.message}`);
+      return [];
+    }),
+    lambdaMgr.listFunctions().catch((e: Error) => {
+      errors.push(`Lambda: ${e.message}`);
+      return [];
+    }),
+    sqsSnsMgr.listQueues().catch((e: Error) => {
+      errors.push(`SQS: ${e.message}`);
+      return [];
+    }),
+    sqsSnsMgr.listTopics().catch((e: Error) => {
+      errors.push(`SNS: ${e.message}`);
+      return [];
+    }),
+    cfMgr.listDistributions().catch((e: Error) => {
+      errors.push(`CloudFront: ${e.message}`);
       return [];
     }),
   ]);
@@ -255,6 +306,35 @@ export async function collectLiveInfrastructureOverview(options: {
   const localDeployments = redactSensitiveData(configManager.listDeployments());
   const recentOperations = redactSensitiveData(configManager.listOperationHistory({ limit: 20 }));
 
+  const lambdaFunctions = lambdasRaw.map((f) => ({
+    name: f.FunctionName ?? '',
+    runtime: f.Runtime ?? '-',
+    memoryMb: f.MemorySize ?? 0,
+    timeoutSec: f.Timeout ?? 0,
+    lastModified: f.LastModified ?? '-',
+  }));
+
+  const sqsQueues = queuesRaw.map((q) => ({
+    name: q.name,
+    isFifo: q.isFifo,
+    messagesAvailable: q.messagesAvailable,
+    messagesInFlight: q.messagesInFlight,
+    hasDlq: q.hasDeadLetterQueue,
+  }));
+
+  const snsTopics = topicsRaw.map((t) => ({
+    name: t.TopicArn?.split(':').pop() ?? '',
+    arn: t.TopicArn ?? '',
+  }));
+
+  const cloudFrontDistributions = cfRaw.map((d) => ({
+    id: d.Id ?? '',
+    domainName: d.DomainName ?? '',
+    aliases: d.Aliases?.Items ?? [],
+    status: d.Status ?? 'Unknown',
+    enabled: Boolean(d.Enabled),
+  }));
+
   return {
     collectedAt: new Date().toISOString(),
     session: {
@@ -276,6 +356,10 @@ export async function collectLiveInfrastructureOverview(options: {
       vpcsCount: vpcs.length,
       managedStacksCount: cloudFormationStacks.length,
       localDeploymentsCount: localDeployments.length,
+      lambdaFunctionsCount: lambdaFunctions.length,
+      sqsQueuesCount: sqsQueues.length,
+      snsTopicsCount: snsTopics.length,
+      cloudFrontDistributionsCount: cloudFrontDistributions.length,
     },
     ec2Instances,
     ecsServices,
@@ -286,6 +370,10 @@ export async function collectLiveInfrastructureOverview(options: {
     vpcs,
     localDeployments,
     recentOperations,
+    lambdaFunctions,
+    sqsQueues,
+    snsTopics,
+    cloudFrontDistributions,
     errors,
   };
 }

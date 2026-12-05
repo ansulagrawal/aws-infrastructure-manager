@@ -28,6 +28,11 @@ import { runDiscoveryAndImportWizard } from './discovery-wizard.js';
 import { runUpdateInfrastructureWizard } from './update-wizard.js';
 import { runDeleteInfrastructureWizard } from './delete-wizard.js';
 import { runLiveOverviewWizard } from './overview-wizard.js';
+import { runCloudWatchLogsWizard } from '../resources/cloudwatch/logs-wizard.js';
+import { runSecretsAndSsmWizard } from '../resources/secrets-ssm/secrets-ssm-wizard.js';
+import { runLambdaWizard } from '../resources/lambda/lambda-wizard.js';
+import { runMessagingWizard } from '../resources/messaging/sqs-sns-wizard.js';
+import { runCloudFrontWizard } from '../resources/cloudfront/cloudfront-wizard.js';
 
 export interface AppContext {
   configManager: ConfigManager;
@@ -190,10 +195,15 @@ export class AwsInfrastructureManagerApp {
         { value: 's3', label: 'Amazon S3 (Buckets, Encryption, Policies, Lifecycle)' },
         { value: 'ec2', label: 'Amazon EC2 (Instances, AMIs, EBS, Lifecycle)' },
         { value: 'rds', label: 'Amazon RDS (PostgreSQL, MySQL, Aurora, Secrets)' },
-        { value: 'ecs', label: 'Amazon ECS (Fargate Clusters, Task Defs, Services)' },
+        { value: 'ecs', label: 'Amazon ECS (Fargate Clusters, Task Defs, Services, Task Debugger)' },
         { value: 'ecr', label: 'Amazon ECR (Container Repositories & Images)' },
+        { value: 'lambda', label: 'AWS Lambda (Functions, Env, Test Invoke, Logs, URLs)' },
         { value: 'alb', label: 'Application Load Balancers & Target Groups' },
+        { value: 'cloudfront', label: 'Amazon CloudFront (CDN & Cache Invalidations)' },
         { value: 'domains-ssl', label: 'Route 53 & ACM SSL Certificates' },
+        { value: 'messaging', label: 'Amazon SQS & SNS (Queues, DLQs, Topics, Subscriptions)' },
+        { value: 'cloudwatch-logs', label: 'CloudWatch Logs (Search, Live Tail, Retention)' },
+        { value: 'secrets-ssm', label: 'Secrets Manager & SSM Parameter Store' },
         { value: 'security-groups', label: 'Security Groups (Presets & Rules)' },
         { value: 'networking', label: 'VPC, Subnets, IGW & NAT Gateways' },
         { value: 'iam', label: 'IAM Roles & Policies' },
@@ -211,10 +221,20 @@ export class AwsInfrastructureManagerApp {
       await runEcsWizard(this.ctx);
     } else if (resource === 'ecr') {
       await runEcrWizard(this.ctx);
+    } else if (resource === 'lambda') {
+      await runLambdaWizard(this.ctx);
     } else if (resource === 'alb') {
       await runAlbWizard(this.ctx);
+    } else if (resource === 'cloudfront') {
+      await runCloudFrontWizard(this.ctx);
     } else if (resource === 'domains-ssl') {
       await runDomainAndSslWizard(this.ctx);
+    } else if (resource === 'messaging') {
+      await runMessagingWizard(this.ctx);
+    } else if (resource === 'cloudwatch-logs') {
+      await runCloudWatchLogsWizard(this.ctx);
+    } else if (resource === 'secrets-ssm') {
+      await runSecretsAndSsmWizard(this.ctx);
     } else if (resource === 'security-groups') {
       await runSecurityGroupWizard(this.ctx);
     } else if (resource === 'networking') {

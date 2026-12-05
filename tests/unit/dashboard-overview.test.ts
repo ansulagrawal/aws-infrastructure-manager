@@ -134,14 +134,10 @@ describe('Live Overview & Optional Read-Only Dashboard', () => {
     const mockS3 = { send: vi.fn(async () => ({ Buckets: [] })) };
     const mockCfn = { send: vi.fn(async () => ({ Stacks: [] })) };
 
-    const clients = new AwsClientFactory(session, {
-      ec2: mockEc2 as never,
-      ecs: mockEcs as never,
-      rds: mockRds as never,
-      elbv2: mockElbv2 as never,
-      s3: mockS3 as never,
-      cloudFormation: mockCfn as never,
-    });
+    const mockLambda = { send: vi.fn(async () => ({ Functions: [] })) };
+    const mockSqs = { send: vi.fn(async () => ({ QueueUrls: [] })) };
+    const mockSns = { send: vi.fn(async () => ({ Topics: [] })) };
+    const mockCf = { send: vi.fn(async () => ({ DistributionList: { Items: [] } })) };
 
     const mockedSession = {
       requireActive: () => state,
@@ -151,6 +147,19 @@ describe('Live Overview & Optional Read-Only Dashboard', () => {
       },
       regionManager: session.regionManager,
     } as unknown as AwsSession;
+
+    const clients = new AwsClientFactory(mockedSession, {
+      ec2: mockEc2 as never,
+      ecs: mockEcs as never,
+      rds: mockRds as never,
+      elbv2: mockElbv2 as never,
+      s3: mockS3 as never,
+      cloudFormation: mockCfn as never,
+      lambda: mockLambda as never,
+      sqs: mockSqs as never,
+      sns: mockSns as never,
+      cloudFront: mockCf as never,
+    });
 
     return { cfg, clients, mockedSession, state };
   }

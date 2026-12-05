@@ -18,6 +18,11 @@ Manage individual AWS services or deploy, inspect, update, and safely delete com
 8. **IAM Roles & Policies** — Principal discovery (roles, users, groups), Sid-prefixed (`AwsInfraMgr_`) policy merging preserving unrelated statements, identity-based policies for groups.
 9. **Networking (VPC, Subnets, IGW, NAT Gateway, Route Tables, VPC Endpoints)** — Simple, Cost-Optimized, and Highly Available VPC presets, public/private subnet classification, network compatibility validation.
 10. **CloudFormation Orchestration** — Generated templates, Change Set previews, real-time stack event streaming, drift detection, and `RetainResources` safe stack deletion.
+11. **AWS Lambda** — Function discovery, config/env inspection (with secret key redaction), safe merged env/memory/timeout updates, test JSON payload invocation with tail logs, Function URLs, and CloudWatch log viewing.
+12. **CloudWatch Logs** — Log Group discovery, search/filter log events, 30s live log tailing, retention policy updates, and safe deletion.
+13. **Secrets Manager & SSM Parameter Store** — Metadata listing, secret/parameter creation and rotation, explicit opt-in value reveal (never persisted/logged), and `SecureString` support.
+14. **Amazon SQS & Amazon SNS** — Standard/FIFO queues with automatic Dead-Letter Queue (DLQ) wiring, message counts, test sends, safe purges, SNS topics, and SQS/Email/HTTPS/Lambda subscriptions.
+15. **Amazon CloudFront & ECS Task Debugger** — CDN distribution inspection, cache invalidations (`/*`), and ECS running/stopped task exit-code & `stoppedReason` debugging.
 
 ---
 
