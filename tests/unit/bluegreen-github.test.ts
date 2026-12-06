@@ -11,6 +11,8 @@ import { BlueGreenEc2Orchestrator } from '../../src/deployments/bluegreen-ec2/bl
 import {
   encryptSecretForGitHub,
   GitHubIntegrationClient,
+  parseGhAuthStatusJson,
+  parseGhAuthStatusText,
   parseGitHubRepoInput,
 } from '../../src/integrations/github-client.js';
 
@@ -565,5 +567,49 @@ describe('Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD', () => {
     expect(validation.checks.find((c) => c.id === 'ec2-ssm')?.status).toBe('pass');
     expect(validation.checks.find((c) => c.id === 'alb-rule')?.status).toBe('pass');
     expect(validation.checks.find((c) => c.id === 'http-health')?.status).toBe('pass');
+  });
+
+  it('parses multiple gh CLI accounts from both JSON and text output and exposes selector UI', () => {
+    const jsonParsed = parseGhAuthStatusJson(
+      JSON.stringify({
+        hosts: {
+          'github.com': [
+            { login: 'alice-work', active: true, scopes: 'repo, workflow', state: 'success' },
+            { login: 'alice-personal', active: false, scopes: 'repo', state: 'success' },
+          ],
+        },
+      }),
+    );
+    expect(jsonParsed).toHaveLength(2);
+    expect(jsonParsed[0]).toMatchObject({ username: 'alice-work', active: true });
+    expect(jsonParsed[1]).toMatchObject({ username: 'alice-personal', active: false });
+
+    const textParsed = parseGhAuthStatusText(`
+github.com
+  ✓ Logged in to github.com account bob-primary (keyring)
+  - Active account: true
+  - Token scopes: 'repo', 'workflow'
+
+  ✓ Logged in to github.com account bob-alt (keyring)
+  - Active account: false
+  - Token scopes: 'repo'
+`);
+    expect(textParsed).toHaveLength(2);
+    expect(textParsed[0]).toMatchObject({
+      host: 'github.com',
+      username: 'bob-primary',
+      active: true,
+    });
+    expect(textParsed[1]).toMatchObject({
+      host: 'github.com',
+      username: 'bob-alt',
+      active: false,
+    });
+
+    const js = renderDashboardClientScript();
+    expect(() => new Function(js)).not.toThrow();
+    expect(js).toContain('renderGhAccountSelectOptions');
+    expect(js).toContain('bg-gh-user');
+    expect(js).toContain('rf-gh-user');
   });
 });

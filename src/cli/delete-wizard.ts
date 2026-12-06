@@ -1,4 +1,3 @@
-import * as p from '@clack/prompts';
 import { DeletionSafetyEngine } from '../core/deletion-engine.js';
 import { DeploymentMonitor } from '../orchestration/deployment-monitor.js';
 import { StackManager } from '../orchestration/stack-manager.js';

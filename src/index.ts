@@ -75,7 +75,7 @@ async function main(): Promise<void> {
           `Blueprint valid: ${validated.application.name} (${validated.application.environment})`,
         ),
       );
-      console.log('\n' + graph.renderAsciiPlan() + '\n');
+      console.log(`\n${graph.renderAsciiPlan()}\n`);
       return;
     } catch (err) {
       console.error(chalk.red(formatErrorMessage(err)));

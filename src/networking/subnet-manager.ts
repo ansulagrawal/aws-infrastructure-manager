@@ -1,13 +1,8 @@
 import {
   CreateSubnetCommand,
   DescribeAvailabilityZonesCommand,
-  DescribeInternetGatewaysCommand,
-  DescribeNatGatewaysCommand,
-  DescribeNetworkAclsCommand,
   DescribeRouteTablesCommand,
   DescribeSubnetsCommand,
-  DescribeVpcEndpointsCommand,
-  DescribeVpcsCommand,
   type EC2Client,
   type InternetGateway,
   ModifySubnetAttributeCommand,

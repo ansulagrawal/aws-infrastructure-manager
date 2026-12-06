@@ -13,7 +13,7 @@ export function formatDate(value?: Date | string | number): string {
   if (!value) return '-';
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  return date.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+  return `${date.toISOString().replace('T', ' ').slice(0, 19)} UTC`;
 }
 
 export function formatUsd(amount: number | undefined | null): string {

@@ -239,7 +239,7 @@ export class ConfigManager {
     const dateKey = validated.timestamp.slice(0, 10);
     const filePath = join(this.getPaths().history, `${dateKey}.jsonl`);
     const redacted = redactSensitiveData(validated);
-    const line = JSON.stringify(redacted) + '\n';
+    const line = `${JSON.stringify(redacted)}\n`;
     const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
     writeFileSync(filePath, current + line, { encoding: 'utf8', mode: 0o600 });
     return filePath;

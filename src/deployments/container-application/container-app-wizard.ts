@@ -89,7 +89,7 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
   });
 
   let ecrRepoName = appName;
-  let ecrRepoUri: string | undefined;
+  let _ecrRepoUri: string | undefined;
   let externalImageUri: string | undefined;
   let imageTag = 'latest';
 
@@ -105,7 +105,7 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
         })),
       });
       ecrRepoName = chosen;
-      ecrRepoUri = repos.find((r) => r.repositoryName === chosen)?.repositoryUri;
+      _ecrRepoUri = repos.find((r) => r.repositoryName === chosen)?.repositoryUri;
     } else {
       showWarning('No ECR repositories found; creating a new ECR repository.');
     }

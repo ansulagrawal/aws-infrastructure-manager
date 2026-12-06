@@ -1,4 +1,3 @@
-import * as p from '@clack/prompts';
 import ora from 'ora';
 import type { DeploymentManifest } from '../config/schemas/index.js';
 import { ChangePlanner } from '../core/change-planner.js';

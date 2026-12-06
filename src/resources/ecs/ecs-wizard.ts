@@ -405,7 +405,7 @@ async function updateEcsServiceFlow(ctx: AppContext, ecsMgr: EcsManager): Promis
     const currTd = currentSvc.taskDefinition
       ? await ecsMgr.describeTaskDefinition(currentSvc.taskDefinition)
       : null;
-    if (!currTd || !currTd.containerDefinitions?.[0]) {
+    if (!currTd?.containerDefinitions?.[0]) {
       showWarning('Could not inspect current task definition.');
       return;
     }

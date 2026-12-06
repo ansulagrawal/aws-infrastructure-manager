@@ -10,7 +10,7 @@ import {
 import { classifyAwsError, ValidationError } from '../../utils/errors.js';
 
 export function normalizeDnsName(name: string): string {
-  return name.trim().toLowerCase().replace(/\.+$/, '') + '.';
+  return `${name.trim().toLowerCase().replace(/\.+$/, '')}.`;
 }
 
 export function isZoneAuthoritativeForDomain(zoneName: string, domainName: string): boolean {

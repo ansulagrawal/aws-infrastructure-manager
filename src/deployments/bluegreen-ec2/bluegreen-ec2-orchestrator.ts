@@ -1321,7 +1321,7 @@ export class BlueGreenEc2Orchestrator {
           { slot: 'Blue', arn: input.blueTgArn },
           { slot: 'Green', arn: input.greenTgArn },
         ];
-        let summaryParts: string[] = [];
+        const summaryParts: string[] = [];
         for (const item of tgEntries) {
           if (!item.arn) {
             checks.push({

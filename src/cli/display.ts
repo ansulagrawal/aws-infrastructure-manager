@@ -19,7 +19,7 @@ export function printBanner(session?: ActiveSessionState | null): void {
     chalk.cyan('╚══════════════════════════════════════════════╝'),
   ];
 
-  console.log('\n' + lines.join('\n') + '\n');
+  console.log(`\n${lines.join('\n')}\n`);
 
   if (session) {
     console.log(`${chalk.bold('Account:')} ${chalk.green(session.accountId)}`);
@@ -48,7 +48,7 @@ export function showTable(
     console.log(chalk.dim('  (no items found)\n'));
     return;
   }
-  console.log(createListTable(headers, rows) + '\n');
+  console.log(`${createListTable(headers, rows)}\n`);
 }
 
 export function showError(error: unknown): void {

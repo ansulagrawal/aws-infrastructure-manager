@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import ora from 'ora';
 import type { AppContext } from '../../cli/app.js';
-import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
+import { showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
 import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
 import { formatDate } from '../../utils/format.js';
 import { domainNameSchema } from '../../utils/validation.js';

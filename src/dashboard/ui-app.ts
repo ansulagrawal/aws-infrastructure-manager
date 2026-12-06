@@ -304,6 +304,16 @@ async function viewOverview(main) {
     );
 }
 
+function renderGhAccountSelectOptions(ghCliStatus) {
+  const accounts = ghCliStatus?.accounts || [];
+  if (!accounts.length) {
+    return '<option value="">Active gh CLI account (default)</option>';
+  }
+  return accounts
+    .map((a) => '<option value="' + esc(a.username) + '"' + (a.active ? ' selected' : '') + '>@' + esc(a.username) + ' (' + esc(a.host) + ')' + (a.active ? ' [active]' : '') + '</option>')
+    .join('');
+}
+
 async function viewBlueGreenGitHub(main, overrideRegion) {
   const query = overrideRegion ? '?region=' + encodeURIComponent(overrideRegion) : '';
   const boot = await api('/api/bluegreen/bootstrap' + query);
@@ -397,6 +407,7 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
         '<div class="form-grid">' +
           '<div class="field"><label>GitHub Repo URL or owner/repo</label><input id="bg-gh-repo" /></div>' +
           '<div class="field"><label>GitHub Auth Method</label><select id="bg-gh-mode"><option value="gh"' + (boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use local gh CLI (when authenticated)</option><option value="pat"' + (!boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use GitHub PAT (in-memory only)</option></select></div>' +
+          '<div class="field"><label>gh CLI Account (' + ((boot.ghCliStatus.accounts || []).length) + ' detected)</label><select id="bg-gh-user">' + renderGhAccountSelectOptions(boot.ghCliStatus) + '</select></div>' +
           '<div class="field"><label>GitHub Token / PAT (optional if gh logged in)</label><input id="bg-gh-token" type="password" placeholder="ghp_... (never saved)" /></div>' +
           '<div class="field"><label>AWS_ROLE_ARN (GitHub OIDC)</label><select id="bg-oidc-role"><option value="">Create Scoped GitHub OIDC Role</option>' + boot.iamRoles.map((r) => '<option value="' + esc(r.arn) + '">Reuse: ' + esc(r.name) + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>Source Branch (to merge)</label><select id="bg-src-branch"><option value="setup">setup</option><option value="main">main</option></select></div>' +
@@ -574,9 +585,10 @@ async function loadBgBranches() {
     const repoUrlOrSlug = document.getElementById('bg-gh-repo').value;
     const token = document.getElementById('bg-gh-token').value;
     const preferGhCli = document.getElementById('bg-gh-mode').value === 'gh';
+    const ghUser = document.getElementById('bg-gh-user')?.value || undefined;
     const res = await api('/api/github/branches', {
       method: 'POST',
-      body: JSON.stringify({ repoUrlOrSlug, token: token || undefined, preferGhCli }),
+      body: JSON.stringify({ repoUrlOrSlug, token: token || undefined, preferGhCli, ghUser }),
     });
     const opts = res.branches.map((b) => '<option value="' + esc(b) + '">' + esc(b) + '</option>').join('');
     document.getElementById('bg-src-branch').innerHTML = opts;
@@ -842,6 +854,7 @@ async function validateBgDeploymentUi() {
           repoUrlOrSlug: document.getElementById('bg-gh-repo').value.trim() || undefined,
           token: document.getElementById('bg-gh-token').value || undefined,
           preferGhCli: document.getElementById('bg-gh-mode').value === 'gh',
+          ghUser: document.getElementById('bg-gh-user')?.value || undefined,
         }),
       }),
     );
@@ -949,6 +962,7 @@ async function pushGitHubSecretsUi(alsoMerge) {
     const repoUrlOrSlug = document.getElementById('bg-gh-repo').value.trim();
     const token = document.getElementById('bg-gh-token').value;
     const preferGhCli = document.getElementById('bg-gh-mode').value === 'gh';
+    const ghUser = document.getElementById('bg-gh-user')?.value || undefined;
     const src = document.getElementById('bg-src-branch').value;
     const tgt = document.getElementById('bg-tgt-branch').value;
     if (alsoMerge && !confirm('Push secrets/variables AND merge "' + src + '" -> "' + tgt + '" on ' + repoUrlOrSlug + '?')) {
@@ -980,6 +994,7 @@ async function pushGitHubSecretsUi(alsoMerge) {
           repoUrlOrSlug,
           token: token || undefined,
           preferGhCli,
+          ghUser,
           secrets: filteredSecrets,
           variables: {
             APP_NAME: document.getElementById('bg-app').value.trim(),
@@ -1020,6 +1035,7 @@ async function mergeGitHubBranchOnlyUi() {
           repoUrlOrSlug,
           token: document.getElementById('bg-gh-token').value || undefined,
           preferGhCli: document.getElementById('bg-gh-mode').value === 'gh',
+          ghUser: document.getElementById('bg-gh-user')?.value || undefined,
           base: tgt,
           head: src,
         }),
@@ -1117,6 +1133,7 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
         '<div class="form-grid">' +
           '<div class="field"><label>GitHub Repo URL or owner/repo</label><input id="rf-gh-repo" /></div>' +
           '<div class="field"><label>GitHub Auth Method</label><select id="rf-gh-mode"><option value="gh"' + (boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use local gh CLI (when authenticated)</option><option value="pat"' + (!boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use GitHub PAT (in-memory only)</option></select></div>' +
+          '<div class="field"><label>gh CLI Account (' + ((boot.ghCliStatus.accounts || []).length) + ' detected)</label><select id="rf-gh-user">' + renderGhAccountSelectOptions(boot.ghCliStatus) + '</select></div>' +
           '<div class="field"><label>GitHub Token / PAT (optional if gh logged in)</label><input id="rf-gh-token" type="password" placeholder="ghp_... (never saved)" /></div>' +
           '<div class="field"><label>AWS_ROLE_ARN (GitHub OIDC)</label><select id="rf-oidc-role"><option value="">Create Scoped S3+CloudFront OIDC Role</option>' + boot.iamRoles.map((r) => '<option value="' + esc(r.arn) + '">Reuse: ' + esc(r.name) + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>vars.VITE_API_BASE_URL</label><input id="rf-vite-url" placeholder="' + esc('https://api.' + (rfOrg.baseDomain || 'example.com')) + '" /></div>' +
@@ -1236,9 +1253,10 @@ async function loadRfBranches() {
     const repoUrlOrSlug = document.getElementById('rf-gh-repo').value;
     const token = document.getElementById('rf-gh-token').value;
     const preferGhCli = document.getElementById('rf-gh-mode').value === 'gh';
+    const ghUser = document.getElementById('rf-gh-user')?.value || undefined;
     const res = await api('/api/github/branches', {
       method: 'POST',
-      body: JSON.stringify({ repoUrlOrSlug, token: token || undefined, preferGhCli }),
+      body: JSON.stringify({ repoUrlOrSlug, token: token || undefined, preferGhCli, ghUser }),
     });
     const opts = res.branches.map((b) => '<option value="' + esc(b) + '">' + esc(b) + '</option>').join('');
     document.getElementById('rf-src-branch').innerHTML = opts;
@@ -1453,6 +1471,7 @@ async function validateRfDeploymentUi() {
           repoUrlOrSlug: document.getElementById('rf-gh-repo').value.trim() || undefined,
           token: document.getElementById('rf-gh-token').value || undefined,
           preferGhCli: document.getElementById('rf-gh-mode').value === 'gh',
+          ghUser: document.getElementById('rf-gh-user')?.value || undefined,
         }),
       }),
     );
@@ -1554,6 +1573,7 @@ async function pushRfGitHubSecretsUi(alsoMerge) {
     const repoUrlOrSlug = document.getElementById('rf-gh-repo').value.trim();
     const token = document.getElementById('rf-gh-token').value;
     const preferGhCli = document.getElementById('rf-gh-mode').value === 'gh';
+    const ghUser = document.getElementById('rf-gh-user')?.value || undefined;
     const src = document.getElementById('rf-src-branch').value;
     const tgt = document.getElementById('rf-tgt-branch').value;
     if (alsoMerge && !confirm('Push secrets/variables AND merge "' + src + '" -> "' + tgt + '" on ' + repoUrlOrSlug + '?')) {
@@ -1589,6 +1609,7 @@ async function pushRfGitHubSecretsUi(alsoMerge) {
           repoUrlOrSlug,
           token: token || undefined,
           preferGhCli,
+          ghUser,
           secrets,
           variables,
           mergeBranch: alsoMerge ? { base: tgt, head: src } : undefined,
@@ -1622,6 +1643,7 @@ async function mergeRfGitHubBranchOnlyUi() {
           repoUrlOrSlug,
           token: document.getElementById('rf-gh-token').value || undefined,
           preferGhCli: document.getElementById('rf-gh-mode').value === 'gh',
+          ghUser: document.getElementById('rf-gh-user')?.value || undefined,
           base: tgt,
           head: src,
         }),

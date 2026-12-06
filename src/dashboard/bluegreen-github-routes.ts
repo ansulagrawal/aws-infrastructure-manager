@@ -66,6 +66,39 @@ function loadSavedTemplates(configRootDir: string, suffix: string): Array<Record
   return out;
 }
 
+async function appendGitHubValidationCheck(
+  ghClient: GitHubIntegrationClient,
+  report: {
+    checks: Array<{ id: string; label: string; status: 'pass' | 'warn' | 'fail'; detail: string }>;
+  },
+  body: { repoUrlOrSlug?: string; token?: string; preferGhCli?: boolean; ghUser?: string },
+): Promise<void> {
+  if (!body.repoUrlOrSlug) return;
+  try {
+    const parsed = parseGitHubRepoInput(body.repoUrlOrSlug);
+    const branches = await ghClient.listBranches(
+      parsed.owner,
+      parsed.repo,
+      body.token,
+      body.preferGhCli ?? true,
+      body.ghUser,
+    );
+    report.checks.push({
+      id: 'github-repo',
+      label: 'GitHub Repository Reachable',
+      status: branches.length > 0 ? 'pass' : 'warn',
+      detail: `${parsed.owner}/${parsed.repo}${body.ghUser ? ` as @${body.ghUser}` : ''}: ${branches.length} branch(es) accessible (${branches.join(', ')})`,
+    });
+  } catch (err) {
+    report.checks.push({
+      id: 'github-repo',
+      label: 'GitHub Repository Reachable',
+      status: 'warn',
+      detail: `GitHub repo check skipped/failed: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+}
+
 export async function handleBlueGreenAndGitHubRoutes(
   ctx: ApiContext,
   method: string,
@@ -335,6 +368,7 @@ export async function handleBlueGreenAndGitHubRoutes(
       repoUrlOrSlug?: string;
       token?: string;
       preferGhCli?: boolean;
+      ghUser?: string;
     }>(bodyText);
 
     const tracker = ctx.logger.jobs.createTracker({
@@ -365,30 +399,7 @@ export async function handleBlueGreenAndGitHubRoutes(
         tracker,
       );
 
-      if (body.repoUrlOrSlug) {
-        try {
-          const parsed = parseGitHubRepoInput(body.repoUrlOrSlug);
-          const branches = await ghClient.listBranches(
-            parsed.owner,
-            parsed.repo,
-            body.token,
-            body.preferGhCli ?? true,
-          );
-          report.checks.push({
-            id: 'github-repo',
-            label: 'GitHub Repository Reachable',
-            status: branches.length > 0 ? 'pass' : 'warn',
-            detail: `${parsed.owner}/${parsed.repo}: ${branches.length} branch(es) accessible (${branches.join(', ')})`,
-          });
-        } catch (err) {
-          report.checks.push({
-            id: 'github-repo',
-            label: 'GitHub Repository Reachable',
-            status: 'warn',
-            detail: `GitHub repo check skipped/failed: ${err instanceof Error ? err.message : String(err)}`,
-          });
-        }
-      }
+      await appendGitHubValidationCheck(ghClient, report, body);
 
       return jsonResponse(200, {
         ok: true,
@@ -475,15 +486,19 @@ export async function handleBlueGreenAndGitHubRoutes(
 
   // 5. GitHub Branches (selectable source & target branches)
   if (method === 'POST' && path === '/api/github/branches') {
-    const body = parseJsonBody<{ repoUrlOrSlug: string; token?: string; preferGhCli?: boolean }>(
-      bodyText,
-    );
+    const body = parseJsonBody<{
+      repoUrlOrSlug: string;
+      token?: string;
+      preferGhCli?: boolean;
+      ghUser?: string;
+    }>(bodyText);
     const parsed = parseGitHubRepoInput(body.repoUrlOrSlug);
     const branches = await ghClient.listBranches(
       parsed.owner,
       parsed.repo,
       body.token,
       body.preferGhCli ?? true,
+      body.ghUser,
     );
     return jsonResponse(200, {
       owner: parsed.owner,
@@ -500,6 +515,7 @@ export async function handleBlueGreenAndGitHubRoutes(
       repoUrlOrSlug: string;
       token?: string;
       preferGhCli?: boolean;
+      ghUser?: string;
       secrets: Record<string, string>;
       variables: Record<string, string>;
       mergeBranch?: { base: string; head: string; commitMessage?: string };
@@ -527,6 +543,7 @@ export async function handleBlueGreenAndGitHubRoutes(
         resourceType: 'github-repo',
         resourceId: `${parsed.owner}/${parsed.repo}`,
         changesSummary: {
+          ghUser: body.ghUser ?? null,
           secretKeys: Object.keys(body.secrets ?? {}),
           variableKeys: Object.keys(body.variables ?? {}),
           merge: body.mergeBranch ?? null,
@@ -538,6 +555,7 @@ export async function handleBlueGreenAndGitHubRoutes(
               ghClient.upsertRepositorySecrets(parsed.owner, parsed.repo, body.secrets ?? {}, {
                 token: body.token,
                 preferGhCli: body.preferGhCli ?? true,
+                ghUser: body.ghUser,
               }),
             (r) => `${r.updated.length} secret(s) via ${r.method}`,
           );
@@ -547,6 +565,7 @@ export async function handleBlueGreenAndGitHubRoutes(
               ghClient.upsertRepositoryVariables(parsed.owner, parsed.repo, body.variables ?? {}, {
                 token: body.token,
                 preferGhCli: body.preferGhCli ?? true,
+                ghUser: body.ghUser,
               }),
             (r) => `${r.updated.length} variable(s) via ${r.method}`,
           );
@@ -560,6 +579,7 @@ export async function handleBlueGreenAndGitHubRoutes(
                   repo: parsed.repo,
                   token: body.token,
                   preferGhCli: body.preferGhCli ?? true,
+                  ghUser: body.ghUser,
                   base: body.mergeBranch!.base,
                   head: body.mergeBranch!.head,
                   commitMessage: body.mergeBranch!.commitMessage,
@@ -590,6 +610,7 @@ export async function handleBlueGreenAndGitHubRoutes(
       repoUrlOrSlug: string;
       token?: string;
       preferGhCli?: boolean;
+      ghUser?: string;
       base: string;
       head: string;
       commitMessage?: string;
@@ -600,13 +621,14 @@ export async function handleBlueGreenAndGitHubRoutes(
       operation: 'MergeGitHubBranch',
       resourceType: 'github-repo',
       resourceId: `${parsed.owner}/${parsed.repo}`,
-      changesSummary: { base: body.base, head: body.head },
+      changesSummary: { base: body.base, head: body.head, ghUser: body.ghUser ?? null },
       fn: () =>
         ghClient.mergeBranch({
           owner: parsed.owner,
           repo: parsed.repo,
           token: body.token,
           preferGhCli: body.preferGhCli ?? true,
+          ghUser: body.ghUser,
           base: body.base,
           head: body.head,
           commitMessage: body.commitMessage,
@@ -788,6 +810,7 @@ export async function handleBlueGreenAndGitHubRoutes(
       repoUrlOrSlug?: string;
       token?: string;
       preferGhCli?: boolean;
+      ghUser?: string;
     }>(bodyText);
 
     const tracker = ctx.logger.jobs.createTracker({
@@ -813,30 +836,7 @@ export async function handleBlueGreenAndGitHubRoutes(
         },
         tracker,
       );
-      if (body.repoUrlOrSlug) {
-        try {
-          const parsed = parseGitHubRepoInput(body.repoUrlOrSlug);
-          const branches = await ghClient.listBranches(
-            parsed.owner,
-            parsed.repo,
-            body.token,
-            body.preferGhCli ?? true,
-          );
-          report.checks.push({
-            id: 'github-repo',
-            label: 'GitHub Repository Reachable',
-            status: branches.length > 0 ? 'pass' : 'warn',
-            detail: `${parsed.owner}/${parsed.repo}: ${branches.length} branch(es) accessible (${branches.join(', ')})`,
-          });
-        } catch (err) {
-          report.checks.push({
-            id: 'github-repo',
-            label: 'GitHub Repository Reachable',
-            status: 'warn',
-            detail: `GitHub repo check skipped/failed: ${err instanceof Error ? err.message : String(err)}`,
-          });
-        }
-      }
+      await appendGitHubValidationCheck(ghClient, report, body);
       return jsonResponse(200, {
         ok: true,
         jobId: tracker.jobId,

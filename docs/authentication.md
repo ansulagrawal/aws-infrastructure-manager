@@ -87,9 +87,10 @@ Attach scoped permissions (never grant `AdministratorAccess` unnecessarily) to t
 
 Used by `GitHubIntegrationClient` ([src/integrations/github-client.ts](../src/integrations/github-client.ts)) for repository branch discovery, encrypted GitHub Actions secret push (`libsodium-wrappers`), repository variables, and `setup -> main` merges:
 
-1. **Preferred — Authenticated `gh` CLI**:
-   - Check status automatically via `GET /api/github/status` (`gh auth status`).
-   - Uses your existing local `gh` login with zero extra tokens pasted into the browser.
+1. **Preferred — Authenticated `gh` CLI (Single or Multiple Accounts)**:
+   - Discovers **every** logged-in GitHub account via `GET /api/github/status` (`gh auth status --json hosts` with plain-text fallback).
+   - Both **`Blue/Green EC2 + GitHub`** (`#bg-gh-user`) and **`React S3 + CloudFront + GH`** (`#rf-gh-user`) populate a **`gh CLI Account`** selector listing all detected handles (highlighting the currently active account).
+   - Selecting any account passes `ghUser` per request, resolving that account's token in memory (`gh auth token --hostname github.com --user <ghUser>`) for that request only—without changing your terminal's global active `gh auth switch` state.
 2. **Fallback — In-Memory GitHub PAT**:
    - Enter a fine-grained or classic PAT (`repo` scope) in the UI **GitHub PAT (Optional if `gh` logged in)** field.
    - Sent only in the immediate API request (`POST /api/github/branches`, `/api/github/configure`, `/api/github/merge`), redacted cleanly from server logs, and **never written to disk**.

@@ -1,6 +1,5 @@
 import { join } from 'node:path';
 import * as p from '@clack/prompts';
-import chalk from 'chalk';
 import ora from 'ora';
 import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';

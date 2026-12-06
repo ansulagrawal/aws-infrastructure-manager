@@ -11,10 +11,84 @@ export interface ParsedGitHubRepo {
   suggestedBranch?: string;
 }
 
+export interface GhCliAccount {
+  host: string;
+  username: string;
+  active: boolean;
+  scopes?: string;
+  state?: string;
+}
+
 export interface GhCliStatus {
   installed: boolean;
   authenticated: boolean;
   accountInfo?: string;
+  activeAccount?: string;
+  accounts: GhCliAccount[];
+}
+
+export function parseGhAuthStatusText(combinedOutput: string): GhCliAccount[] {
+  const accounts: GhCliAccount[] = [];
+  let currentHost = 'github.com';
+  let lastAccount: GhCliAccount | null = null;
+
+  for (const rawLine of combinedOutput.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(line)) {
+      currentHost = line;
+      continue;
+    }
+
+    const acctMatch = line.match(/Logged in to ([^\s]+) account ([^\s(]+)/i);
+    if (acctMatch) {
+      lastAccount = {
+        host: acctMatch[1] || currentHost,
+        username: acctMatch[2]!,
+        active: true,
+        state: 'success',
+      };
+      accounts.push(lastAccount);
+      continue;
+    }
+
+    const activeMatch = line.match(/Active account:\s*(true|false)/i);
+    if (activeMatch && lastAccount) {
+      lastAccount.active = activeMatch[1]!.toLowerCase() === 'true';
+      continue;
+    }
+
+    const scopeMatch = line.match(/Token scopes:\s*(.+)$/i);
+    if (scopeMatch && lastAccount) {
+      lastAccount.scopes = scopeMatch[1]!.trim();
+    }
+  }
+
+  return accounts;
+}
+
+export function parseGhAuthStatusJson(jsonOutput: string): GhCliAccount[] {
+  const parsed = JSON.parse(jsonOutput) as {
+    hosts?: Record<
+      string,
+      Array<{ login?: string; active?: boolean; scopes?: string; state?: string }>
+    >;
+  };
+  const accounts: GhCliAccount[] = [];
+  for (const [host, entries] of Object.entries(parsed.hosts ?? {})) {
+    for (const entry of entries ?? []) {
+      if (!entry.login) continue;
+      accounts.push({
+        host,
+        username: entry.login,
+        active: Boolean(entry.active),
+        scopes: entry.scopes,
+        state: entry.state,
+      });
+    }
+  }
+  return accounts;
 }
 
 export function parseGitHubRepoInput(input: string): ParsedGitHubRepo {
@@ -60,9 +134,13 @@ export async function encryptSecretForGitHub(
 async function runGhWithStdin(
   args: string[],
   stdinValue: string,
+  envOverrides?: Record<string, string>,
 ): Promise<{ stdout: string; stderr: string }> {
   return await new Promise((resolve, reject) => {
-    const child = spawn('gh', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('gh', args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(envOverrides ? { env: { ...process.env, ...envOverrides } } : {}),
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => {
@@ -97,20 +175,75 @@ export class GitHubIntegrationClient {
     try {
       await execFileAsync('gh', ['--version']);
     } catch {
-      return { installed: false, authenticated: false };
+      return { installed: false, authenticated: false, accounts: [] };
+    }
+
+    try {
+      const { stdout } = await execFileAsync('gh', ['auth', 'status', '--json', 'hosts']);
+      const accounts = parseGhAuthStatusJson(stdout).filter(
+        (a) => !a.state || a.state === 'success',
+      );
+      if (accounts.length > 0) {
+        const active = accounts.find((a) => a.active) ?? accounts[0];
+        return {
+          installed: true,
+          authenticated: true,
+          activeAccount: active?.username,
+          accounts,
+          accountInfo: accounts
+            .map((a) => `${a.username}@${a.host}${a.active ? ' (active)' : ''}`)
+            .join(' | '),
+        };
+      }
+    } catch {
+      // Fallback to plain-text parsing for older gh CLI releases
     }
 
     try {
       const { stdout, stderr } = await execFileAsync('gh', ['auth', 'status']);
       const combined = (stdout || stderr).trim();
+      const accounts = parseGhAuthStatusText(combined);
+      const active = accounts.find((a) => a.active) ?? accounts[0];
       return {
         installed: true,
-        authenticated: true,
-        accountInfo: combined.split('\n').slice(0, 3).join(' | '),
+        authenticated: accounts.length > 0 || /Logged in/i.test(combined),
+        activeAccount: active?.username,
+        accounts,
+        accountInfo:
+          accounts.length > 0
+            ? accounts
+                .map((a) => `${a.username}@${a.host}${a.active ? ' (active)' : ''}`)
+                .join(' | ')
+            : combined.split('\n').slice(0, 3).join(' | '),
       };
     } catch {
-      return { installed: true, authenticated: false };
+      return { installed: true, authenticated: false, accounts: [] };
     }
+  }
+
+  private async resolveGhCliEnv(ghUser?: string): Promise<Record<string, string> | undefined> {
+    const cleanUser = ghUser?.trim();
+    if (!cleanUser) return undefined;
+    try {
+      const { stdout } = await execFileAsync('gh', [
+        'auth',
+        'token',
+        '--hostname',
+        'github.com',
+        '--user',
+        cleanUser,
+      ]);
+      const token = stdout.trim();
+      if (token) {
+        return { GH_TOKEN: token };
+      }
+    } catch (err) {
+      throw new ValidationError(
+        `Could not resolve gh CLI token for account '${cleanUser}'. Run 'gh auth login' or verify account name.`,
+        { cause: err },
+      );
+    }
+    return undefined;
   }
 
   private async shouldUseGhCli(token?: string, preferGhCli = true): Promise<boolean> {
@@ -118,7 +251,7 @@ export class GitHubIntegrationClient {
     if (token && token.trim().length > 0) return false;
     const status = await this.detectGhCliStatus();
     if (status.installed && status.authenticated) return true;
-    if (!token || !token.trim()) {
+    if (!token?.trim()) {
       throw new ValidationError(
         status.installed
           ? 'gh CLI is installed but not logged in (`gh auth login`), and no GitHub PAT was provided.'
@@ -180,14 +313,15 @@ export class GitHubIntegrationClient {
     repo: string,
     token?: string,
     preferGhCli = true,
+    ghUser?: string,
   ): Promise<string[]> {
     if (await this.shouldUseGhCli(token, preferGhCli)) {
-      const { stdout } = await execFileAsync('gh', [
-        'api',
-        `repos/${owner}/${repo}/branches?per_page=100`,
-        '--jq',
-        '.[].name',
-      ]);
+      const envOverrides = await this.resolveGhCliEnv(ghUser);
+      const { stdout } = await execFileAsync(
+        'gh',
+        ['api', `repos/${owner}/${repo}/branches?per_page=100`, '--jq', '.[].name'],
+        { encoding: 'utf8', ...(envOverrides ? { env: { ...process.env, ...envOverrides } } : {}) },
+      );
       return stdout
         .split('\n')
         .map((s) => s.trim())
@@ -205,13 +339,18 @@ export class GitHubIntegrationClient {
     owner: string,
     repo: string,
     secrets: Record<string, string>,
-    options?: { token?: string; preferGhCli?: boolean },
+    options?: { token?: string; preferGhCli?: boolean; ghUser?: string },
   ): Promise<{ updated: string[]; method: 'gh-cli' | 'rest-api' }> {
     if (await this.shouldUseGhCli(options?.token, options?.preferGhCli ?? true)) {
+      const envOverrides = await this.resolveGhCliEnv(options?.ghUser);
       const updated: string[] = [];
       for (const [name, value] of Object.entries(secrets)) {
         if (!value) continue;
-        await runGhWithStdin(['secret', 'set', name, '--repo', `${owner}/${repo}`], value);
+        await runGhWithStdin(
+          ['secret', 'set', name, '--repo', `${owner}/${repo}`],
+          value,
+          envOverrides,
+        );
         updated.push(name);
       }
       return { updated, method: 'gh-cli' };
@@ -247,21 +386,18 @@ export class GitHubIntegrationClient {
     owner: string,
     repo: string,
     variables: Record<string, string>,
-    options?: { token?: string; preferGhCli?: boolean },
+    options?: { token?: string; preferGhCli?: boolean; ghUser?: string },
   ): Promise<{ updated: string[]; method: 'gh-cli' | 'rest-api' }> {
     if (await this.shouldUseGhCli(options?.token, options?.preferGhCli ?? true)) {
+      const envOverrides = await this.resolveGhCliEnv(options?.ghUser);
       const updated: string[] = [];
       for (const [name, value] of Object.entries(variables)) {
         if (!value) continue;
-        await execFileAsync('gh', [
-          'variable',
-          'set',
-          name,
-          '--repo',
-          `${owner}/${repo}`,
-          '--body',
-          String(value),
-        ]);
+        await execFileAsync(
+          'gh',
+          ['variable', 'set', name, '--repo', `${owner}/${repo}`, '--body', String(value)],
+          envOverrides ? { env: { ...process.env, ...envOverrides } } : undefined,
+        );
         updated.push(name);
       }
       return { updated, method: 'gh-cli' };
@@ -297,6 +433,7 @@ export class GitHubIntegrationClient {
     repo: string;
     token?: string;
     preferGhCli?: boolean;
+    ghUser?: string;
     base: string;
     head: string;
     commitMessage?: string;
@@ -312,18 +449,23 @@ export class GitHubIntegrationClient {
       `Merge ${options.head} into ${options.base} (configured via aws-infrastructure-manager)`;
 
     if (await this.shouldUseGhCli(options.token, options.preferGhCli ?? true)) {
-      const { stdout } = await execFileAsync('gh', [
-        'api',
-        '-X',
-        'POST',
-        `repos/${options.owner}/${options.repo}/merges`,
-        '-f',
-        `base=${options.base}`,
-        '-f',
-        `head=${options.head}`,
-        '-f',
-        `commit_message=${commitMsg}`,
-      ]);
+      const envOverrides = await this.resolveGhCliEnv(options.ghUser);
+      const { stdout } = await execFileAsync(
+        'gh',
+        [
+          'api',
+          '-X',
+          'POST',
+          `repos/${options.owner}/${options.repo}/merges`,
+          '-f',
+          `base=${options.base}`,
+          '-f',
+          `head=${options.head}`,
+          '-f',
+          `commit_message=${commitMsg}`,
+        ],
+        { encoding: 'utf8', ...(envOverrides ? { env: { ...process.env, ...envOverrides } } : {}) },
+      );
       const parsed = stdout.trim() ? (JSON.parse(stdout) as { sha?: string }) : {};
       if (!stdout.trim()) {
         return {

@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import type { AppContext } from '../../cli/app.js';
 import { showInfo, showSuccess, showTable } from '../../cli/display.js';
-import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import { promptSelect, promptText } from '../../cli/prompts.js';
 import { formatBytes, formatDate } from '../../utils/format.js';
 import { CloudWatchLogsManager } from './logs-manager.js';
 

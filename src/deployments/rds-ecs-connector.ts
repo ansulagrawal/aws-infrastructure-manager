@@ -127,7 +127,7 @@ export class RdsEcsConnector {
 
   public async executeConnection(
     plan: ConnectRdsToEcsPlan,
-    region: string,
+    _region: string,
   ): Promise<{
     newTaskDefinitionArn: string;
   }> {
@@ -191,7 +191,7 @@ export class RdsEcsConnector {
       ? await this.ecsMgr.describeTaskDefinition(svc.taskDefinition)
       : null;
 
-    if (!currTd || !currTd.containerDefinitions?.[0]) {
+    if (!currTd?.containerDefinitions?.[0]) {
       throw new ValidationError(
         `Could not load task definition for service '${options.serviceName}'.`,
       );
