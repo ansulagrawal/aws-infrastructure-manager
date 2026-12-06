@@ -89,9 +89,19 @@ On startup, the CLI uses AWS SDK v3 native credential resolution (`@aws-sdk/cred
 Every session is validated with `STS GetCallerIdentity`. Account switching is blocked unless explicitly initiated from Settings, and every destructive operation verifies the active AWS account ID and requires typed confirmation.
 
 - **Web Control Plane + GitHub CI/CD Templates** (`src/dashboard/`, `blueprints/`):
-  - **DotNet, PHP & Python Blue/Green EC2 + ECR + Shared ALB** (`bluegreen-github`): Isolated ECR, EC2 (Docker+SSM), Security Group, Blue/Green Target Groups, and shared ALB host-header routing (`php-bluegreen` port `80`, `python-bluegreen` port `8000`, `dotnet-bluegreen-generic` port `80`, plus org-templated presets), with GitHub OIDC role, secrets/variables upload via `gh` CLI or PAT, and branch merge ([DotNet Deployment Guide](docs/deployments/dotnet.md)).
-  - **React SPA S3 + CloudFront (OAC) + Optional Domain/ACM** (`react-frontend`): Private S3 bucket + CloudFront distribution with Origin Access Control + SPA 403/404 fallback + optional custom domain with 3 certificate choices (`none` / existing `us-east-1` ACM / request `us-east-1` ACM), pushing `AWS_ROLE_ARN`, `AWS_S3_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID`, `AWS_REGION`, `VITE_API_BASE_URL`, and optional `VITE_API_KEY` via `gh` CLI or PAT.
+  - **DotNet, PHP & Python Blue/Green EC2 + ECR + Shared ALB** (`bluegreen-github`): Isolated ECR, EC2 (Docker+SSM), Security Group, Blue/Green Target Groups, and shared ALB host-header routing (`php-bluegreen` port `80`, `python-bluegreen` port `8000`, `dotnet-bluegreen-generic` port `80`, plus org-templated presets), with GitHub OIDC role, secrets/variables upload via `gh` CLI or PAT, and branch merge ([Deployment Index](docs/deployments/README.md): [.NET](docs/deployments/dotnet.md) · [PHP](docs/deployments/php.md) · [Python](docs/deployments/python.md)).
+  - **React SPA S3 + CloudFront (OAC) + Optional Domain/ACM** (`react-frontend`): Private S3 bucket + CloudFront distribution with Origin Access Control + SPA 403/404 fallback + optional custom domain with 3 certificate choices (`none` / existing `us-east-1` ACM / request `us-east-1` ACM), pushing `AWS_ROLE_ARN`, `AWS_S3_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID`, `AWS_REGION`, `VITE_API_BASE_URL`, and optional `VITE_API_KEY` via `gh` CLI or PAT ([React Frontend Guide](docs/deployments/react-frontend.md)).
+  - **Complete ECS Fargate, Dedicated EC2 & Private RDS Stacks**: CloudFormation Change Sets, multi-AZ EC2 + SSM + ALB stacks, and private RDS + Secrets Manager / Existing RDS-to-ECS wiring ([ECS Fargate](docs/deployments/ecs-fargate.md) · [EC2 App](docs/deployments/ec2-app.md) · [Database & RDS-ECS](docs/deployments/database-stack.md)).
   - **Live Server Logs, Step Progress (`completed/total`), & Anytime Reconfiguration**: Real-time SSE/polling server log drawer + `Server Logs & Jobs` dashboard tab tracking every step (`[STEP k/total DONE|FAILED]`), live runtime settings (`logLevel`, `consoleLogging`, defaults, region reload), and anytime reconfiguration for existing Blue/Green ALB rules/target groups and CloudFront domains/ACM certificates.
+
+---
+
+## Documentation
+
+Full guides are available in [docs/README.md](docs/README.md):
+
+- **Platform & Operations**: [Authentication & Multi-Account SSO](docs/authentication.md) · [Configuration & `.env`](docs/configuration.md) · [Web Control Plane & REST API](docs/dashboard-and-api.md) · [CLI & Blueprints](docs/cli-and-blueprints.md) · [AWS Services, IAM Merger & Deletion Safety](docs/services-and-iam.md)
+- **Deployments ([docs/deployments/](docs/deployments/README.md))**: [.NET Blue/Green EC2](docs/deployments/dotnet.md) · [PHP Blue/Green EC2](docs/deployments/php.md) · [Python Blue/Green EC2](docs/deployments/python.md) · [React SPA S3 + CloudFront](docs/deployments/react-frontend.md) · [ECS Fargate Stack](docs/deployments/ecs-fargate.md) · [Dedicated EC2 App Stack](docs/deployments/ec2-app.md) · [Database Stack & RDS-ECS Wiring](docs/deployments/database-stack.md)
 
 ---
 
