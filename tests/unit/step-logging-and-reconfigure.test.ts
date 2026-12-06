@@ -3,6 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
+import {
+  getAwsRequestHandlerConfig,
+  sharedAwsHttpsAgent,
+} from '../../src/aws/clients/http-agent.js';
 import { BlueprintManager } from '../../src/config/blueprint-manager.js';
 import { ConfigManager } from '../../src/config/config-manager.js';
 import { resolveOrgDefaults } from '../../src/config/org-defaults.js';
@@ -422,5 +426,18 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
       if (prevAlb === undefined) delete process.env['AWS_INFRA_SHARED_ALB'];
       else process.env['AWS_INFRA_SHARED_ALB'] = prevAlb;
     }
+  });
+
+  it('uses shared non-keepalive HTTPS agent for AWS SDK clients to prevent TLSSocket MaxListeners warnings', async () => {
+    expect((sharedAwsHttpsAgent as unknown as { keepAlive: boolean }).keepAlive).toBe(false);
+    expect(getAwsRequestHandlerConfig().httpsAgent).toBe(sharedAwsHttpsAgent);
+
+    const clients = new AwsClientFactory(session);
+    const sts = clients.sts();
+    const handler = sts.config.requestHandler as {
+      configProvider?: Promise<{ httpsAgent?: unknown }>;
+    };
+    const resolved = await handler.configProvider;
+    expect(resolved?.httpsAgent).toBe(sharedAwsHttpsAgent);
   });
 });
