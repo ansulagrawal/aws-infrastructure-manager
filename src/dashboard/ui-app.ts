@@ -13,6 +13,13 @@ const state = {
   activeJobTargetId: null,
   logDrawerOpen: false,
   logStream: null,
+  org: {
+    companyName: 'Acme',
+    companySlug: 'acme',
+    githubOrg: 'acme-corp',
+    baseDomain: 'example.com',
+    sharedAlbName: 'shared-app-lb',
+  },
 };
 
 const NAV_ITEMS = [
@@ -109,6 +116,7 @@ function tableHtml(title, headers, rows, rightControls = '') {
 
 async function loadOverview() {
   state.overview = await api('/api/overview');
+  if (state.overview.organization) state.org = state.overview.organization;
   const s = state.overview.session;
   document.getElementById('session-meta').innerHTML =
     'Account: <strong>' + esc(s.accountId) + '</strong> | Profile: <strong>' + esc(s.profileName || 'default-chain') +
@@ -247,6 +255,8 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
   const query = overrideRegion ? '?region=' + encodeURIComponent(overrideRegion) : '';
   const boot = await api('/api/bluegreen/bootstrap' + query);
   window._bgBoot = boot;
+  if (boot.organization) state.org = boot.organization;
+  const bgOrg = boot.organization || state.org || {};
 
   const presets = [
     ...boot.presets.map((p) => ({ id: p.id, label: p.label, data: p.defaults })),
@@ -271,14 +281,14 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
         '<div class="field"><label>AWS Region (reloadable anytime)</label><select id="bg-region" onchange="reloadBgRegion()">' + regionOpts + '</select></div>' +
         '<div class="field"><label>App Name (vars.APP_NAME)</label><input id="bg-app" /></div>' +
         '<div class="field"><label>Environment</label><select id="bg-env"><option value="production">production</option><option value="staging">staging</option><option value="development">development</option><option value="sandbox">sandbox</option></select></div>' +
-        '<div class="field"><label>Domain / Host Header</label><input id="bg-domain" placeholder="crm.api.example.com" /></div>' +
+        '<div class="field"><label>Domain / Host Header</label><input id="bg-domain" placeholder="' + esc('crm.api.' + (bgOrg.baseDomain || 'example.com')) + '" /></div>' +
       '</div>' +
     '</div>' +
 
     '<div class="grid-2">' +
       '<div class="card"><h3>1. Shared ALB, Listener &amp; Route 53</h3>' +
         '<div class="form-grid">' +
-          '<div class="field"><label>Shared ALB (e.g. shared-app-lb)</label><select id="bg-alb" onchange="onBgAlbChange()">' +
+          '<div class="field"><label>Shared ALB (e.g. ' + esc(bgOrg.sharedAlbName || 'shared-app-lb') + ')</label><select id="bg-alb" onchange="onBgAlbChange()">' +
             (boot.albs.length ? boot.albs.map((a) => '<option value="' + esc(a.arn) + '">' + esc(a.name + ' (' + a.vpcId + ')') + '</option>').join('') : '<option value="">No ALBs found in region</option>') +
           '</select></div>' +
           '<div class="field"><label>ALB Listener (HTTPS :443 preferred)</label><select id="bg-listener" onchange="onBgListenerChange()"></select></div>' +
@@ -715,6 +725,8 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
   const query = overrideRegion ? '?region=' + encodeURIComponent(overrideRegion) : '';
   const boot = await api('/api/react-frontend/bootstrap' + query);
   window._rfBoot = boot;
+  if (boot.organization) state.org = boot.organization;
+  const rfOrg = boot.organization || state.org || {};
 
   const presets = [
     ...boot.presets.map((p) => ({ id: p.id, label: p.label, data: p.defaults })),
@@ -771,7 +783,7 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
       '<div class="card"><h3>2. Optional Custom Domain & Certificate (us-east-1 ACM)</h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>Domain Mapping</label><select id="rf-domain-enabled" onchange="onRfDomainToggle()"><option value="false">No Custom Domain (Use *.cloudfront.net)</option><option value="true">Map Custom Domain</option></select></div>' +
-          '<div class="field"><label>Custom Hostname (e.g. app.example.com)</label><input id="rf-domain" placeholder="app.example.com" /></div>' +
+          '<div class="field"><label>Custom Hostname (e.g. ' + esc('app.' + (rfOrg.baseDomain || 'example.com')) + ')</label><input id="rf-domain" placeholder="' + esc('app.' + (rfOrg.baseDomain || 'example.com')) + '" /></div>' +
           '<div class="field"><label>Certificate Mode (CloudFront)</label><select id="rf-cert-mode" onchange="onRfCertModeChange()"><option value="none">No Custom Certificate (CloudFront Default Cert)</option><option value="existing-us-east-1">Use Existing us-east-1 ACM Certificate</option><option value="request-us-east-1">Request New us-east-1 ACM Certificate</option></select></div>' +
           '<div class="field" id="rf-acm-wrap"><label>Existing us-east-1 ACM Certificate</label><select id="rf-acm-arn"><option value="">-- Select ISSUED us-east-1 Certificate --</option>' + boot.usEast1Certificates.map((c) => '<option value="' + esc(c.arn) + '">' + esc(c.domainName + ' [' + c.status + ']') + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>Route 53 Hosted Zone (optional Alias + DNS validation)</label><select id="rf-r53"><option value="">External DNS (Show CNAME target)</option>' + boot.route53Zones.map((z) => '<option value="' + esc(z.id) + '">' + esc(z.name) + '</option>').join('') + '</select></div>' +
@@ -786,7 +798,7 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
           '<div class="field"><label>GitHub Auth Method</label><select id="rf-gh-mode"><option value="gh"' + (boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use local gh CLI (when authenticated)</option><option value="pat"' + (!boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use GitHub PAT (in-memory only)</option></select></div>' +
           '<div class="field"><label>GitHub Token / PAT (optional if gh logged in)</label><input id="rf-gh-token" type="password" placeholder="ghp_... (never saved)" /></div>' +
           '<div class="field"><label>AWS_ROLE_ARN (GitHub OIDC)</label><select id="rf-oidc-role"><option value="">Create Scoped S3+CloudFront OIDC Role</option>' + boot.iamRoles.map((r) => '<option value="' + esc(r.arn) + '">Reuse: ' + esc(r.name) + '</option>').join('') + '</select></div>' +
-          '<div class="field"><label>vars.VITE_API_BASE_URL</label><input id="rf-vite-url" placeholder="https://api.example.com" /></div>' +
+          '<div class="field"><label>vars.VITE_API_BASE_URL</label><input id="rf-vite-url" placeholder="' + esc('https://api.' + (rfOrg.baseDomain || 'example.com')) + '" /></div>' +
           '<div class="field"><label>secrets.VITE_API_KEY (optional, in-memory only)</label><input id="rf-vite-key" type="password" placeholder="Optional Vite API key (never saved)" /></div>' +
           '<div class="field"><label>Source Branch (to merge)</label><select id="rf-src-branch"><option value="setup">setup</option><option value="main">main</option></select></div>' +
           '<div class="field"><label>Target Branch (triggers deploy.yml)</label><select id="rf-tgt-branch"><option value="main">main</option><option value="setup">setup</option></select></div>' +
@@ -1712,7 +1724,7 @@ async function viewRds(main) {
       '<div class="form-grid">' +
         '<div class="field"><label>RDS Identifier</label><select id="conn-rds">' + rdsRes.instances.map((d) => '<option value="' + esc(d.DBInstanceIdentifier) + '">' + esc(d.DBInstanceIdentifier + ' (' + d.Engine + ')') + '</option>').join('') + '</select></div>' +
         '<div class="field"><label>ECS Cluster</label><select id="conn-cluster">' + clusterRes.clusters.map((c) => '<option value="' + esc(c.clusterName) + '">' + esc(c.clusterName) + '</option>').join('') + '</select></div>' +
-        '<div class="field"><label>ECS Service Name</label><input id="conn-svc" placeholder="acme-api-service" /></div>' +
+        '<div class="field"><label>ECS Service Name</label><input id="conn-svc" placeholder="' + esc((state.org?.companySlug || 'acme') + '-api-service') + '" /></div>' +
       '</div>' +
       '<div class="row-actions"><button onclick="connectRdsEcsUi(false)">Preview Connectivity Plan</button><button class="primary" onclick="connectRdsEcsUi(true)">Apply SG + IAM + Roll Out ECS</button></div>' +
     '</div>' +
@@ -1795,7 +1807,7 @@ async function viewContainers(main) {
   main.innerHTML =
     '<div class="grid-2">' +
       '<div class="card"><h3>Create ECS Cluster</h3><div class="row-actions"><input id="ecs-new-cluster" placeholder="production-cluster" /><button class="primary" onclick="createClusterUi()">Create Cluster</button></div></div>' +
-      '<div class="card"><h3>Create ECR Repository</h3><div class="row-actions"><input id="ecr-new-repo" placeholder="acme-api" /><button class="primary" onclick="createEcrUi()">Create Repo</button></div></div>' +
+      '<div class="card"><h3>Create ECR Repository</h3><div class="row-actions"><input id="ecr-new-repo" placeholder="' + esc((state.org?.companySlug || 'acme') + '-api') + '" /><button class="primary" onclick="createEcrUi()">Create Repo</button></div></div>' +
     '</div>' +
     servicesHtml +
     tableHtml('ECR Repositories', ['Name', 'URI', 'Mutability', 'Scan On Push'],
@@ -2224,6 +2236,8 @@ async function viewHistorySettings(main) {
   const s = settings.settings;
   const bg = s.blueGreenDefaults || {};
   const rf = s.reactFrontendDefaults || {};
+  const org = settings.organization || state.org || {};
+  if (settings.organization) state.org = settings.organization;
   main.innerHTML =
     '<div class="grid-2">' +
       '<div class="card"><h3>AWS Profile &amp; Account Switcher</h3>' +
@@ -2239,7 +2253,11 @@ async function viewHistorySettings(main) {
           '<div class="field"><label>Show Cost Estimates</label><select id="cfg-costs"><option value="true">Enabled</option><option value="false">Disabled</option></select></div>' +
           '<div class="field"><label>Confirm Account Before Delete</label><select id="cfg-confirm-del"><option value="true">Required</option><option value="false">Disabled</option></select></div>' +
           '<div class="field"><label>Polling Interval (ms)</label><input id="cfg-poll-ms" type="number" value="' + esc(s.pollingIntervalMs) + '" /></div>' +
-          '<div class="field"><label>Default Shared ALB Name</label><input id="cfg-bg-alb" value="' + esc(bg.preferredAlbName || 'shared-app-lb') + '" /></div>' +
+          '<div class="field"><label>Company Name (env/UI configurable)</label><input id="cfg-org-name" value="' + esc(org.companyName || 'Acme') + '" /></div>' +
+          '<div class="field"><label>Company Slug (resource prefix)</label><input id="cfg-org-slug" value="' + esc(org.companySlug || 'acme') + '" /></div>' +
+          '<div class="field"><label>Default GitHub Org</label><input id="cfg-org-gh" value="' + esc(org.githubOrg || 'acme-corp') + '" /></div>' +
+          '<div class="field"><label>Base Domain</label><input id="cfg-org-domain" value="' + esc(org.baseDomain || 'example.com') + '" /></div>' +
+          '<div class="field"><label>Default Shared ALB Name</label><input id="cfg-bg-alb" value="' + esc(bg.preferredAlbName || org.sharedAlbName || 'shared-app-lb') + '" /></div>' +
           '<div class="field"><label>Default Blue / Green / Container Ports</label><div class="row-actions"><input id="cfg-bg-blue" type="number" value="' + esc(bg.bluePort || 5001) + '" style="width:76px;" /><input id="cfg-bg-green" type="number" value="' + esc(bg.greenPort || 5002) + '" style="width:76px;" /><input id="cfg-bg-cont" type="number" value="' + esc(bg.containerPort || 80) + '" style="width:76px;" /></div></div>' +
           '<div class="field"><label>Default Frontend Cert Mode</label><select id="cfg-rf-cert"><option value="none">No Custom Cert</option><option value="existing-us-east-1">Existing us-east-1 ACM</option><option value="request-us-east-1">Request us-east-1 ACM</option></select></div>' +
         '</div>' +
@@ -2273,8 +2291,15 @@ async function saveAllSettingsUi() {
         showCostEstimates: document.getElementById('cfg-costs').value === 'true',
         confirmAccountBeforeDestructive: document.getElementById('cfg-confirm-del').value === 'true',
         pollingIntervalMs: Number(document.getElementById('cfg-poll-ms').value),
+        organization: {
+          companyName: document.getElementById('cfg-org-name').value.trim() || undefined,
+          companySlug: document.getElementById('cfg-org-slug').value.trim() || undefined,
+          githubOrg: document.getElementById('cfg-org-gh').value.trim() || undefined,
+          baseDomain: document.getElementById('cfg-org-domain').value.trim() || undefined,
+          sharedAlbName: document.getElementById('cfg-bg-alb').value.trim() || undefined,
+        },
         blueGreenDefaults: {
-          preferredAlbName: document.getElementById('cfg-bg-alb').value.trim() || 'shared-app-lb',
+          preferredAlbName: document.getElementById('cfg-bg-alb').value.trim() || (state.org?.sharedAlbName || 'shared-app-lb'),
           bluePort: Number(document.getElementById('cfg-bg-blue').value),
           greenPort: Number(document.getElementById('cfg-bg-green').value),
           containerPort: Number(document.getElementById('cfg-bg-cont').value),

@@ -3,6 +3,7 @@ import ora from 'ora';
 import type { AppContext } from '../../cli/app.js';
 import { showInfo, showSuccess, showTable, showWarning } from '../../cli/display.js';
 import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import { resolveOrgDefaults } from '../../config/org-defaults.js';
 import { formatBytes, formatDate } from '../../utils/format.js';
 import { EcrManager } from './ecr-manager.js';
 
@@ -59,7 +60,10 @@ export async function runEcrWizard(ctx: AppContext): Promise<void> {
     }
 
     if (action === 'create') {
-      const repositoryName = await promptText({ message: 'Repository name (e.g. acme-api):' });
+      const org = resolveOrgDefaults(ctx.configManager.loadSettings().organization);
+      const repositoryName = await promptText({
+        message: `Repository name (e.g. ${org.companySlug}-api):`,
+      });
       const scanOnPush = await promptConfirm('Enable image vulnerability scanning on push?', true);
       const imageTagMutability = await promptSelect<'MUTABLE' | 'IMMUTABLE'>({
         message: 'Image tag mutability:',

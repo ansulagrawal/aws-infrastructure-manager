@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import YAML from 'yaml';
 import { InfrastructureDiscovery } from '../aws/discovery/infrastructure-discovery.js';
 import { CostEstimator } from '../aws/providers/cost-estimator.js';
+import { resolveOrgDefaults } from '../config/org-defaults.js';
 import {
   type ApplicationBlueprint,
   applicationBlueprintSchema,
@@ -124,8 +125,10 @@ export async function handleOrchestrationApiRoute(
   }
 
   if (method === 'GET' && path === '/api/settings') {
+    const settings = ctx.configManager.loadSettings();
     return jsonResponse(200, {
-      settings: ctx.configManager.loadSettings(),
+      settings,
+      organization: resolveOrgDefaults(settings.organization),
       defaults: ctx.configManager.loadDefaults(),
       configDir: ctx.configManager.rootDir,
     });
@@ -145,6 +148,12 @@ export async function handleOrchestrationApiRoute(
         ...current.reactFrontendDefaults,
         ...((body['reactFrontendDefaults'] as Record<string, unknown>) ?? {}),
       },
+      organization: body['organization']
+        ? {
+            ...(current.organization ?? {}),
+            ...(body['organization'] as Record<string, unknown>),
+          }
+        : current.organization,
     };
     ctx.configManager.saveSettings(updated);
     const saved = ctx.configManager.loadSettings();

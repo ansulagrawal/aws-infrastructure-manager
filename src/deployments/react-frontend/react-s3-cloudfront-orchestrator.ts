@@ -7,6 +7,7 @@ import {
 } from '@aws-sdk/client-iam';
 import type { AwsClientFactory } from '../../aws/clients/client-factory.js';
 import type { ConfigManager } from '../../config/config-manager.js';
+import { type OrganizationOverrides, resolveOrgDefaults } from '../../config/org-defaults.js';
 import type { StepTracker } from '../../core/step-tracker.js';
 import { parseGitHubRepoInput } from '../../integrations/github-client.js';
 import { MANAGED_SID_PREFIX } from '../../permissions/policy-generator.js';
@@ -46,50 +47,58 @@ export interface ReactFrontendPreset {
   };
 }
 
-export const BUILTIN_REACT_FRONTEND_PRESETS: ReactFrontendPreset[] = [
-  {
-    id: 'react-frontend-acme',
-    label: 'React SPA S3 + CloudFront (Acme Web Template)',
-    description:
-      'Private S3 + CloudFront OAC + Optional Domain & ACM cert matching frontend/react/.github/workflows/deploy.yml',
-    defaults: {
-      appName: 'acme-web-app',
-      environment: 'production',
-      region: 'ap-south-1',
-      bucketName: 'acme-web-app-prod',
-      versioning: true,
-      spaRoutingFallback: true,
-      domainEnabled: true,
-      hostname: 'app.example.com',
-      certificateMode: 'request-us-east-1',
-      repoUrlOrSlug: 'acme-corp/acme-web-app',
-      sourceBranch: 'setup',
-      targetBranch: 'main',
-      viteApiBaseUrl: 'https://api.example.com',
+export function getBuiltinReactFrontendPresets(
+  orgOverrides?: OrganizationOverrides,
+): ReactFrontendPreset[] {
+  const org = resolveOrgDefaults(orgOverrides);
+  const slug = org.companySlug;
+  return [
+    {
+      id: `react-frontend-${slug}`,
+      label: `React SPA S3 + CloudFront (${org.companyName} Web Template)`,
+      description:
+        'Private S3 + CloudFront OAC + Optional Domain & ACM cert matching frontend/react/.github/workflows/deploy.yml',
+      defaults: {
+        appName: `${slug}-web-app`,
+        environment: 'production',
+        region: 'ap-south-1',
+        bucketName: `${slug}-web-app-prod`,
+        versioning: true,
+        spaRoutingFallback: true,
+        domainEnabled: true,
+        hostname: `app.${org.baseDomain}`,
+        certificateMode: 'request-us-east-1',
+        repoUrlOrSlug: `${org.githubOrg}/${slug}-web-app`,
+        sourceBranch: 'setup',
+        targetBranch: 'main',
+        viteApiBaseUrl: `https://api.${org.baseDomain}`,
+      },
     },
-  },
-  {
-    id: 'react-frontend-no-domain',
-    label: 'React SPA S3 + CloudFront (No Custom Domain / Default Cert)',
-    description:
-      'Private S3 + CloudFront OAC using default *.cloudfront.net domain without custom certificate',
-    defaults: {
-      appName: 'my-react-web',
-      environment: 'production',
-      region: 'ap-south-1',
-      bucketName: 'my-react-web-prod',
-      versioning: true,
-      spaRoutingFallback: true,
-      domainEnabled: false,
-      hostname: '',
-      certificateMode: 'none',
-      repoUrlOrSlug: 'org/react-app',
-      sourceBranch: 'setup',
-      targetBranch: 'main',
-      viteApiBaseUrl: 'https://api.example.com',
+    {
+      id: 'react-frontend-no-domain',
+      label: 'React SPA S3 + CloudFront (No Custom Domain / Default Cert)',
+      description:
+        'Private S3 + CloudFront OAC using default *.cloudfront.net domain without custom certificate',
+      defaults: {
+        appName: `${slug}-react-web`,
+        environment: 'production',
+        region: 'ap-south-1',
+        bucketName: `${slug}-react-web-prod`,
+        versioning: true,
+        spaRoutingFallback: true,
+        domainEnabled: false,
+        hostname: '',
+        certificateMode: 'none',
+        repoUrlOrSlug: `${org.githubOrg}/${slug}-react-web`,
+        sourceBranch: 'setup',
+        targetBranch: 'main',
+        viteApiBaseUrl: `https://api.${org.baseDomain}`,
+      },
     },
-  },
-];
+  ];
+}
+
+export const BUILTIN_REACT_FRONTEND_PRESETS = getBuiltinReactFrontendPresets();
 
 export interface ReactFrontendTemplateConfig {
   templateId: string;

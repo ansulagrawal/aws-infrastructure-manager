@@ -1,15 +1,16 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
+import { resolveOrgDefaults } from '../config/org-defaults.js';
 import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
 import {
   BLUEGREEN_PROVISION_STEPS,
   BlueGreenEc2Orchestrator,
   type BlueGreenEc2TemplateConfig,
-  BUILTIN_BLUEGREEN_PRESETS,
+  getBuiltinBlueGreenPresets,
 } from '../deployments/bluegreen-ec2/bluegreen-ec2-orchestrator.js';
 import {
-  BUILTIN_REACT_FRONTEND_PRESETS,
+  getBuiltinReactFrontendPresets,
   REACT_FRONTEND_PROVISION_STEPS,
   ReactFrontendOrchestrator,
   type ReactFrontendTemplateConfig,
@@ -153,11 +154,13 @@ export async function handleBlueGreenAndGitHubRoutes(
     );
 
     const regions = url.searchParams.get('region') || active.region;
+    const organization = resolveOrgDefaults(ctx.configManager.loadSettings().organization);
     return jsonResponse(200, {
       session: { accountId: active.accountId, region: regions, arn: active.arn },
+      organization,
       ghCliStatus,
       regions: COMMON_AWS_REGIONS.map((r) => r.code),
-      presets: BUILTIN_BLUEGREEN_PRESETS,
+      presets: getBuiltinBlueGreenPresets(organization),
       savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.bluegreen.yaml'),
       albs: albsWithListeners,
       targetGroups: tgsRaw.map((t) => ({
@@ -493,10 +496,12 @@ export async function handleBlueGreenAndGitHubRoutes(
         iamDisc.listRoles().catch(() => []),
       ]);
 
+    const organization = resolveOrgDefaults(ctx.configManager.loadSettings().organization);
     return jsonResponse(200, {
       session: { accountId: active.accountId, region: targetRegion, arn: active.arn },
+      organization,
       ghCliStatus,
-      presets: BUILTIN_REACT_FRONTEND_PRESETS,
+      presets: getBuiltinReactFrontendPresets(organization),
       savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.frontend.yaml'),
       regions: COMMON_AWS_REGIONS.map((r) => r.code),
       s3Buckets: s3Buckets.map((b) => ({

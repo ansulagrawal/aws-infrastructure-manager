@@ -3,6 +3,7 @@ import type { AwsClientFactory } from '../aws/clients/client-factory.js';
 import { collectLiveInfrastructureOverview } from '../aws/discovery/live-overview.js';
 import { BlueprintManager } from '../config/blueprint-manager.js';
 import type { ConfigManager } from '../config/config-manager.js';
+import { resolveOrgDefaults } from '../config/org-defaults.js';
 import type { AwsSession } from '../core/aws-session.js';
 import { AppLogger, type ServerLogLevel } from '../core/logger.js';
 import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
@@ -174,8 +175,10 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
           const discoveredProfiles = await ctx.session.credentialsManager
             .discoverProfiles()
             .catch(() => []);
+          const organization = resolveOrgDefaults(ctx.configManager.loadSettings().organization);
           return jsonResponse(200, {
             authenticated: false,
+            organization,
             session: {
               accountId: 'NOT_CONNECTED',
               region: ctx.session.regionManager.getRegion(),
@@ -210,7 +213,8 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
           clients: ctx.clients,
           configManager: ctx.configManager,
         });
-        return jsonResponse(200, { authenticated: true, ...overview });
+        const organization = resolveOrgDefaults(ctx.configManager.loadSettings().organization);
+        return jsonResponse(200, { authenticated: true, organization, ...overview });
       }
 
       // Full Service CRUD & Lifecycle Routes

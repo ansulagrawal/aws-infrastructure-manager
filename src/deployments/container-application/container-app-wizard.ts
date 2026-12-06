@@ -5,6 +5,7 @@ import { PricingProvider } from '../../aws/providers/pricing-provider.js';
 import type { AppContext } from '../../cli/app.js';
 import { showInfo, showKeyValue, showSuccess, showTable, showWarning } from '../../cli/display.js';
 import { promptConfirm, promptSelect, promptText } from '../../cli/prompts.js';
+import { resolveOrgDefaults } from '../../config/org-defaults.js';
 import type { ApplicationBlueprint, ManagedResourceRef } from '../../config/schemas/index.js';
 import { SubnetManager } from '../../networking/subnet-manager.js';
 import { VpcManager } from '../../networking/vpc-manager.js';
@@ -53,10 +54,12 @@ export async function runContainerApplicationWizard(ctx: AppContext): Promise<vo
     'Deploy Complete Containerized Application',
   );
 
+  const org = resolveOrgDefaults(ctx.configManager.loadSettings().organization);
+
   // 1. Application Basics
   const appName = await promptText({
     message: 'Application name:',
-    defaultValue: 'acme-api',
+    defaultValue: `${org.companySlug}-api`,
     validate: (v) => {
       const r = resourceNameSchema.safeParse(v.trim());
       return r.success ? undefined : r.error.issues[0]?.message;

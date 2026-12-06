@@ -9,6 +9,7 @@ import {
 } from '@aws-sdk/client-iam';
 import type { AwsClientFactory } from '../../aws/clients/client-factory.js';
 import type { ConfigManager } from '../../config/config-manager.js';
+import { type OrganizationOverrides, resolveOrgDefaults } from '../../config/org-defaults.js';
 import type { StepTracker } from '../../core/step-tracker.js';
 import { parseGitHubRepoInput } from '../../integrations/github-client.js';
 import { SecurityGroupManager } from '../../networking/security-group-manager.js';
@@ -112,7 +113,7 @@ export interface ProvisionedBlueGreenResult {
   };
 }
 
-export const BUILTIN_BLUEGREEN_PRESETS: Array<{
+export interface BlueGreenPreset {
   id: string;
   label: string;
   description: string;
@@ -122,104 +123,114 @@ export const BUILTIN_BLUEGREEN_PRESETS: Array<{
     githubRepo: string;
     preferredAlbName: string;
   };
-}> = [
-  {
-    id: 'acme-crm-api',
-    label: 'Acme CRM Backend (acme-crm-api)',
-    description: 'DotNet Blue/Green EC2 + ECR + shared shared-app-lb -> crm.api.example.com',
-    defaults: {
-      appName: 'acme-crm-api',
-      domainName: 'crm.api.example.com',
-      githubRepo: 'https://github.com/acme-corp/acme-crm-api/tree/setup',
-      preferredAlbName: 'shared-app-lb',
-      environment: 'production',
-      region: 'ap-south-1',
-      blueGreen: {
-        bluePort: 5001,
-        greenPort: 5002,
-        containerPort: 80,
-        healthCheckPath: '/health',
+}
+
+export function getBuiltinBlueGreenPresets(
+  orgOverrides?: OrganizationOverrides,
+): BlueGreenPreset[] {
+  const org = resolveOrgDefaults(orgOverrides);
+  const slug = org.companySlug;
+  return [
+    {
+      id: `${slug}-crm-api`,
+      label: `${org.companyName} CRM Backend (${slug}-crm-api)`,
+      description: `DotNet Blue/Green EC2 + ECR + ${org.sharedAlbName} -> crm.api.${org.baseDomain}`,
+      defaults: {
+        appName: `${slug}-crm-api`,
+        domainName: `crm.api.${org.baseDomain}`,
+        githubRepo: `https://github.com/${org.githubOrg}/${slug}-crm-api/tree/setup`,
+        preferredAlbName: org.sharedAlbName,
+        environment: 'production',
+        region: 'ap-south-1',
+        blueGreen: {
+          bluePort: 5001,
+          greenPort: 5002,
+          containerPort: 80,
+          healthCheckPath: '/health',
+        },
       },
     },
-  },
-  {
-    id: 'acme-core-api',
-    label: 'Acme Core Backend (acme-core-api)',
-    description: 'DotNet Blue/Green EC2 + ECR + shared shared-app-lb -> api.example.com',
-    defaults: {
-      appName: 'acme-core-api',
-      domainName: 'api.example.com',
-      githubRepo: 'https://github.com/acme-corp/acme-core-api',
-      preferredAlbName: 'shared-app-lb',
-      environment: 'production',
-      region: 'ap-south-1',
-      blueGreen: {
-        bluePort: 5001,
-        greenPort: 5002,
-        containerPort: 80,
-        healthCheckPath: '/health',
+    {
+      id: `${slug}-core-api`,
+      label: `${org.companyName} Core Backend (${slug}-core-api)`,
+      description: `DotNet Blue/Green EC2 + ECR + ${org.sharedAlbName} -> api.${org.baseDomain}`,
+      defaults: {
+        appName: `${slug}-core-api`,
+        domainName: `api.${org.baseDomain}`,
+        githubRepo: `https://github.com/${org.githubOrg}/${slug}-core-api`,
+        preferredAlbName: org.sharedAlbName,
+        environment: 'production',
+        region: 'ap-south-1',
+        blueGreen: {
+          bluePort: 5001,
+          greenPort: 5002,
+          containerPort: 80,
+          healthCheckPath: '/health',
+        },
       },
     },
-  },
-  {
-    id: 'dotnet-bluegreen-generic',
-    label: 'Generic DotNet Blue/Green EC2 + ECR + ALB Template',
-    description: 'Reusable template matching backend/dotnet/.github/workflows/deploy.yml',
-    defaults: {
-      appName: 'my-dotnet-api',
-      domainName: 'api.example.com',
-      githubRepo: 'org/repo',
-      preferredAlbName: 'shared-app-lb',
-      environment: 'production',
-      region: 'ap-south-1',
-      blueGreen: {
-        bluePort: 5001,
-        greenPort: 5002,
-        containerPort: 80,
-        healthCheckPath: '/health',
+    {
+      id: 'dotnet-bluegreen-generic',
+      label: 'Generic DotNet Blue/Green EC2 + ECR + ALB Template',
+      description: 'Reusable template matching backend/dotnet/.github/workflows/deploy.yml',
+      defaults: {
+        appName: `${slug}-dotnet-api`,
+        domainName: `api.${org.baseDomain}`,
+        githubRepo: `${org.githubOrg}/${slug}-dotnet-api`,
+        preferredAlbName: org.sharedAlbName,
+        environment: 'production',
+        region: 'ap-south-1',
+        blueGreen: {
+          bluePort: 5001,
+          greenPort: 5002,
+          containerPort: 80,
+          healthCheckPath: '/health',
+        },
       },
     },
-  },
-  {
-    id: 'php-bluegreen',
-    label: 'PHP Blue/Green EC2 + ECR + ALB Template',
-    description: 'Reusable PHP container Blue/Green EC2 + ECR + Shared ALB template (port 80)',
-    defaults: {
-      appName: 'my-php-api',
-      domainName: 'php-api.example.com',
-      githubRepo: 'org/php-repo',
-      preferredAlbName: 'shared-app-lb',
-      environment: 'production',
-      region: 'ap-south-1',
-      blueGreen: {
-        bluePort: 5001,
-        greenPort: 5002,
-        containerPort: 80,
-        healthCheckPath: '/health',
+    {
+      id: 'php-bluegreen',
+      label: 'PHP Blue/Green EC2 + ECR + ALB Template',
+      description: 'Reusable PHP container Blue/Green EC2 + ECR + Shared ALB template (port 80)',
+      defaults: {
+        appName: `${slug}-php-api`,
+        domainName: `php-api.${org.baseDomain}`,
+        githubRepo: `${org.githubOrg}/${slug}-php-api`,
+        preferredAlbName: org.sharedAlbName,
+        environment: 'production',
+        region: 'ap-south-1',
+        blueGreen: {
+          bluePort: 5001,
+          greenPort: 5002,
+          containerPort: 80,
+          healthCheckPath: '/health',
+        },
       },
     },
-  },
-  {
-    id: 'python-bluegreen',
-    label: 'Python Blue/Green EC2 + ECR + ALB Template',
-    description:
-      'Reusable template matching backend/python/.github/workflows/deploy.yml (port 8000)',
-    defaults: {
-      appName: 'my-python-api',
-      domainName: 'python-api.example.com',
-      githubRepo: 'org/python-repo',
-      preferredAlbName: 'shared-app-lb',
-      environment: 'production',
-      region: 'ap-south-1',
-      blueGreen: {
-        bluePort: 5001,
-        greenPort: 5002,
-        containerPort: 8000,
-        healthCheckPath: '/health',
+    {
+      id: 'python-bluegreen',
+      label: 'Python Blue/Green EC2 + ECR + ALB Template',
+      description:
+        'Reusable template matching backend/python/.github/workflows/deploy.yml (port 8000)',
+      defaults: {
+        appName: `${slug}-python-api`,
+        domainName: `python-api.${org.baseDomain}`,
+        githubRepo: `${org.githubOrg}/${slug}-python-api`,
+        preferredAlbName: org.sharedAlbName,
+        environment: 'production',
+        region: 'ap-south-1',
+        blueGreen: {
+          bluePort: 5001,
+          greenPort: 5002,
+          containerPort: 8000,
+          healthCheckPath: '/health',
+        },
       },
     },
-  },
-];
+  ];
+}
+
+export const BUILTIN_BLUEGREEN_PRESETS = getBuiltinBlueGreenPresets();
 
 export function buildDockerSsmBootstrapUserData(osFamily: OsFamily): string {
   if (osFamily === 'ubuntu') {
