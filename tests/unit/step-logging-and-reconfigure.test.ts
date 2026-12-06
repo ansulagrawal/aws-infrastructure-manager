@@ -5,11 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
 import { BlueprintManager } from '../../src/config/blueprint-manager.js';
 import { ConfigManager } from '../../src/config/config-manager.js';
+import { resolveOrgDefaults } from '../../src/config/org-defaults.js';
 import { AwsSession } from '../../src/core/aws-session.js';
 import { AppLogger } from '../../src/core/logger.js';
 import { createDashboardRouteHandler } from '../../src/dashboard/server.js';
 import { renderDashboardHtml } from '../../src/dashboard/ui.js';
 import { renderDashboardClientScript } from '../../src/dashboard/ui-app.js';
+import { getBuiltinBlueGreenPresets } from '../../src/deployments/bluegreen-ec2/bluegreen-ec2-orchestrator.js';
+import { getBuiltinReactFrontendPresets } from '../../src/deployments/react-frontend/react-s3-cloudfront-orchestrator.js';
 
 describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguration', () => {
   let tempDir: string;
@@ -372,5 +375,52 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
     const regRes = await handler('GET', '/api/regions', '');
     expect(regRes.statusCode).toBe(200);
     expect(Array.isArray(JSON.parse(regRes.body).regions)).toBe(true);
+  });
+
+  it('resolves company/org defaults from env with fallback to acme and builds dynamic presets', () => {
+    const prevCompany = process.env['AWS_INFRA_COMPANY_NAME'];
+    const prevOrg = process.env['AWS_INFRA_GITHUB_ORG'];
+    const prevDomain = process.env['AWS_INFRA_BASE_DOMAIN'];
+    const prevAlb = process.env['AWS_INFRA_SHARED_ALB'];
+
+    try {
+      delete process.env['AWS_INFRA_COMPANY_NAME'];
+      delete process.env['AWS_INFRA_GITHUB_ORG'];
+      delete process.env['AWS_INFRA_BASE_DOMAIN'];
+      delete process.env['AWS_INFRA_SHARED_ALB'];
+
+      const fallback = resolveOrgDefaults();
+      expect(fallback.companySlug).toBe('acme');
+      expect(fallback.githubOrg).toBe('acme-corp');
+      expect(fallback.baseDomain).toBe('example.com');
+
+      process.env['AWS_INFRA_COMPANY_NAME'] = 'Northwind Labs';
+      process.env['AWS_INFRA_GITHUB_ORG'] = 'northwind-org';
+      process.env['AWS_INFRA_BASE_DOMAIN'] = 'northwind.example.org';
+      process.env['AWS_INFRA_SHARED_ALB'] = 'northwind-edge-lb';
+
+      const fromEnv = resolveOrgDefaults();
+      expect(fromEnv.companySlug).toBe('northwind-labs');
+      expect(fromEnv.githubOrg).toBe('northwind-org');
+      expect(fromEnv.baseDomain).toBe('northwind.example.org');
+      expect(fromEnv.sharedAlbName).toBe('northwind-edge-lb');
+
+      const bgPresets = getBuiltinBlueGreenPresets();
+      expect(bgPresets[0]?.defaults.appName).toBe('northwind-labs-crm-api');
+      expect(bgPresets[0]?.defaults.domainName).toBe('crm.api.northwind.example.org');
+      expect(bgPresets[0]?.defaults.preferredAlbName).toBe('northwind-edge-lb');
+
+      const rfPresets = getBuiltinReactFrontendPresets();
+      expect(rfPresets[0]?.defaults.repoUrlOrSlug).toBe('northwind-org/northwind-labs-web-app');
+    } finally {
+      if (prevCompany === undefined) delete process.env['AWS_INFRA_COMPANY_NAME'];
+      else process.env['AWS_INFRA_COMPANY_NAME'] = prevCompany;
+      if (prevOrg === undefined) delete process.env['AWS_INFRA_GITHUB_ORG'];
+      else process.env['AWS_INFRA_GITHUB_ORG'] = prevOrg;
+      if (prevDomain === undefined) delete process.env['AWS_INFRA_BASE_DOMAIN'];
+      else process.env['AWS_INFRA_BASE_DOMAIN'] = prevDomain;
+      if (prevAlb === undefined) delete process.env['AWS_INFRA_SHARED_ALB'];
+      else process.env['AWS_INFRA_SHARED_ALB'] = prevAlb;
+    }
   });
 });
