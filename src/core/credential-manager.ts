@@ -15,6 +15,7 @@ import {
 } from '@aws-sdk/credential-providers';
 import { loadSharedConfigFiles } from '@smithy/shared-ini-file-loader';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
+import { getAwsRequestHandlerConfig } from '../aws/clients/http-agent.js';
 import { CredentialError } from '../utils/errors.js';
 
 export type AuthMethod =
@@ -125,7 +126,10 @@ export class CredentialManager {
     const profileName = process.env['AWS_PROFILE'];
     const authMethod = this.detectDefaultAuthMethod();
     const provider = fromNodeProviderChain({
-      clientConfig: region ? { region } : undefined,
+      clientConfig: {
+        ...(region ? { region } : {}),
+        requestHandler: getAwsRequestHandlerConfig(),
+      },
     });
     return {
       provider,
@@ -145,7 +149,10 @@ export class CredentialManager {
 
     if (profile?.isSso) {
       return {
-        provider: fromSSO({ profile: profileName }),
+        provider: fromSSO({
+          profile: profileName,
+          clientConfig: { requestHandler: getAwsRequestHandlerConfig() },
+        }),
         authMethod: 'sso-profile',
         profileName,
         inferredRegion: resolvedRegion ?? profile.ssoRegion,
@@ -155,7 +162,10 @@ export class CredentialManager {
     return {
       provider: fromIni({
         profile: profileName,
-        clientConfig: resolvedRegion ? { region: resolvedRegion } : undefined,
+        clientConfig: {
+          ...(resolvedRegion ? { region: resolvedRegion } : {}),
+          requestHandler: getAwsRequestHandlerConfig(),
+        },
       }),
       authMethod: 'named-profile',
       profileName,
@@ -230,8 +240,14 @@ export class CredentialManager {
     onPrompt: (prompt: SsoDevicePrompt) => void | Promise<void>;
     signal?: AbortSignal;
   }): Promise<CredentialResolution> {
-    const oidc = new SSOOIDCClient({ region: options.ssoRegion });
-    const sso = new SSOClient({ region: options.ssoRegion });
+    const oidc = new SSOOIDCClient({
+      region: options.ssoRegion,
+      requestHandler: getAwsRequestHandlerConfig(),
+    });
+    const sso = new SSOClient({
+      region: options.ssoRegion,
+      requestHandler: getAwsRequestHandlerConfig(),
+    });
 
     try {
       const registration = await oidc.send(

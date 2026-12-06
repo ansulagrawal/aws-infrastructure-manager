@@ -19,6 +19,7 @@ import { SQSClient } from '@aws-sdk/client-sqs';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { STSClient } from '@aws-sdk/client-sts';
 import type { AwsSession } from '../../core/aws-session.js';
+import { getAwsRequestHandlerConfig } from './http-agent.js';
 
 export interface AwsClientsBundle {
   sts: STSClient;
@@ -55,6 +56,7 @@ export class AwsClientFactory {
       region: regionOverride ?? active.region,
       credentials: active.credentials,
       maxAttempts: 5,
+      requestHandler: getAwsRequestHandlerConfig(),
     };
   }
 

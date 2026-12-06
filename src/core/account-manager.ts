@@ -1,5 +1,6 @@
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import type { AwsCredentialIdentityProvider } from '@smithy/types';
+import { getAwsRequestHandlerConfig } from '../aws/clients/http-agent.js';
 import { CredentialError, classifyAwsError, SafetyViolationError } from '../utils/errors.js';
 
 export interface VerifiedAwsIdentity {
@@ -16,7 +17,9 @@ export class AccountManager {
     region: string,
     stsClientOverride?: Pick<STSClient, 'send'>,
   ): Promise<VerifiedAwsIdentity> {
-    const client = stsClientOverride ?? new STSClient({ region, credentials });
+    const client =
+      stsClientOverride ??
+      new STSClient({ region, credentials, requestHandler: getAwsRequestHandlerConfig() });
     try {
       const response = await client.send(new GetCallerIdentityCommand({}));
       if (!response.Account || !response.Arn || !response.UserId) {

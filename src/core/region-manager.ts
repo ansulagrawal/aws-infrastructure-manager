@@ -1,5 +1,6 @@
 import { DescribeRegionsCommand, EC2Client } from '@aws-sdk/client-ec2';
 import type { AwsCredentialIdentityProvider } from '@smithy/types';
+import { getAwsRequestHandlerConfig } from '../aws/clients/http-agent.js';
 import { awsRegionSchema } from '../utils/validation.js';
 
 export interface AwsRegionInfo {
@@ -51,7 +52,11 @@ export class RegionManager {
     }
 
     try {
-      const ec2 = new EC2Client({ region: this.activeRegion, credentials });
+      const ec2 = new EC2Client({
+        region: this.activeRegion,
+        credentials,
+        requestHandler: getAwsRequestHandlerConfig(),
+      });
       const res = await ec2.send(new DescribeRegionsCommand({ AllRegions: false }));
       const nameByCode = new Map(COMMON_AWS_REGIONS.map((r) => [r.code, r.name]));
       const discovered = (res.Regions ?? [])
