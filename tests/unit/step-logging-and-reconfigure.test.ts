@@ -382,16 +382,24 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
   });
 
   it('resolves company/org defaults from env with fallback to acme and builds dynamic presets', () => {
-    const prevCompany = process.env['AWS_INFRA_COMPANY_NAME'];
-    const prevOrg = process.env['AWS_INFRA_GITHUB_ORG'];
-    const prevDomain = process.env['AWS_INFRA_BASE_DOMAIN'];
-    const prevAlb = process.env['AWS_INFRA_SHARED_ALB'];
+    const envKeys = [
+      'AWS_INFRA_COMPANY_NAME',
+      'COMPANY_NAME',
+      'AWS_INFRA_ORG_NAME',
+      'ORG_NAME',
+      'AWS_INFRA_COMPANY_SLUG',
+      'COMPANY_SLUG',
+      'AWS_INFRA_GITHUB_ORG',
+      'GITHUB_ORG',
+      'AWS_INFRA_BASE_DOMAIN',
+      'BASE_DOMAIN',
+      'AWS_INFRA_SHARED_ALB',
+      'SHARED_ALB_NAME',
+    ];
+    const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
 
     try {
-      delete process.env['AWS_INFRA_COMPANY_NAME'];
-      delete process.env['AWS_INFRA_GITHUB_ORG'];
-      delete process.env['AWS_INFRA_BASE_DOMAIN'];
-      delete process.env['AWS_INFRA_SHARED_ALB'];
+      for (const k of envKeys) delete process.env[k];
 
       const fallback = resolveOrgDefaults();
       expect(fallback.companySlug).toBe('acme');
@@ -417,14 +425,10 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
       const rfPresets = getBuiltinReactFrontendPresets();
       expect(rfPresets[0]?.defaults.repoUrlOrSlug).toBe('northwind-org/northwind-labs-web-app');
     } finally {
-      if (prevCompany === undefined) delete process.env['AWS_INFRA_COMPANY_NAME'];
-      else process.env['AWS_INFRA_COMPANY_NAME'] = prevCompany;
-      if (prevOrg === undefined) delete process.env['AWS_INFRA_GITHUB_ORG'];
-      else process.env['AWS_INFRA_GITHUB_ORG'] = prevOrg;
-      if (prevDomain === undefined) delete process.env['AWS_INFRA_BASE_DOMAIN'];
-      else process.env['AWS_INFRA_BASE_DOMAIN'] = prevDomain;
-      if (prevAlb === undefined) delete process.env['AWS_INFRA_SHARED_ALB'];
-      else process.env['AWS_INFRA_SHARED_ALB'] = prevAlb;
+      for (const k of envKeys) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
     }
   });
 

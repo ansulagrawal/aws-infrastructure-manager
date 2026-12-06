@@ -395,7 +395,8 @@ describe('React S3 + CloudFront + Optional Domain/ACM + PHP/Python Presets', () 
     };
     expect(bootData.s3Buckets[0]?.name).toBe('existing-fe-bucket');
     expect(bootData.usEast1Certificates[0]?.status).toBe('ISSUED');
-    expect(bootData.presets.some((p) => p.id === 'react-frontend-acme')).toBe(true);
+    expect(bootData.presets.some((p) => p.id === 'react-frontend-no-domain')).toBe(true);
+    expect(bootData.presets.length).toBeGreaterThanOrEqual(2);
 
     const provRes = await handleBlueGreenAndGitHubRoutes(
       ctx,
