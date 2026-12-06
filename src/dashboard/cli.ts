@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import chalk from 'chalk';
 import { AwsClientFactory } from '../aws/clients/client-factory.js';
+import { sharedAwsHttpsAgent } from '../aws/clients/http-agent.js';
 import { runAuthenticationWizard } from '../cli/auth-wizard.js';
 import { BlueprintManager } from '../config/blueprint-manager.js';
 import { ConfigManager } from '../config/config-manager.js';
@@ -85,6 +86,14 @@ async function main(): Promise<void> {
   );
   console.log(`  Region:  ${active ? active.region : session.regionManager.getRegion()}`);
   console.log(chalk.dim('  Bound strictly to 127.0.0.1. Press Ctrl+C to stop.\n'));
+
+  const shutdown = async () => {
+    sharedAwsHttpsAgent.destroy();
+    await handle.stop().catch(() => {});
+    process.exit(0);
+  };
+  process.once('SIGINT', () => void shutdown());
+  process.once('SIGTERM', () => void shutdown());
 }
 
 if (import.meta.main) {

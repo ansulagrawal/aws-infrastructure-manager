@@ -72,7 +72,7 @@ export class AppLogger {
           censor: '[REDACTED]',
         },
       },
-      pino.destination({ dest: this.logFilePath, sync: false }),
+      pino.destination({ dest: this.logFilePath, sync: Boolean(process.env['VITEST']) }),
     );
 
     this.loadTailFromDisk(80);
