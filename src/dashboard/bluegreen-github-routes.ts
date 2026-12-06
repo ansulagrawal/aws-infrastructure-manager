@@ -4,9 +4,12 @@ import YAML from 'yaml';
 import { resolveOrgDefaults } from '../config/org-defaults.js';
 import { COMMON_AWS_REGIONS } from '../core/region-manager.js';
 import {
+  BLUEGREEN_ONE_BY_ONE_STEPS,
   BLUEGREEN_PROVISION_STEPS,
   BlueGreenEc2Orchestrator,
   type BlueGreenEc2TemplateConfig,
+  type BlueGreenStepKey,
+  type BlueGreenStepState,
   getBuiltinBlueGreenPresets,
 } from '../deployments/bluegreen-ec2/bluegreen-ec2-orchestrator.js';
 import {
@@ -160,6 +163,7 @@ export async function handleBlueGreenAndGitHubRoutes(
       organization,
       ghCliStatus,
       regions: COMMON_AWS_REGIONS.map((r) => r.code),
+      oneByOneSteps: BLUEGREEN_ONE_BY_ONE_STEPS,
       presets: getBuiltinBlueGreenPresets(organization),
       savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.bluegreen.yaml'),
       albs: albsWithListeners,
@@ -257,6 +261,137 @@ export async function handleBlueGreenAndGitHubRoutes(
         jobId: tracker.jobId,
         job: tracker.getSnapshot(),
         result,
+      });
+    } catch (error) {
+      tracker.failJob(error);
+      throw error;
+    }
+  }
+
+  // 3a. Execute a single one-by-one provisioning step (inspect-alb | ecr | sg-and-iam | ec2 | target-groups | alb-rule-and-dns | oidc-and-manifest)
+  if (method === 'POST' && path === '/api/bluegreen/provision-step') {
+    const body = parseJsonBody<{
+      jobId?: string;
+      stepKey: BlueGreenStepKey;
+      config: BlueGreenEc2TemplateConfig;
+      state?: BlueGreenStepState;
+    }>(bodyText);
+
+    const stepMeta = BLUEGREEN_ONE_BY_ONE_STEPS.find((s) => s.key === body.stepKey);
+    const tracker = ctx.logger.jobs.createTracker({
+      jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
+      title: `Blue/Green Step [${stepMeta?.label ?? body.stepKey}]: ${body.config.appName}`,
+      category: 'bluegreen-ec2',
+      stepNames: [stepMeta?.label ?? body.stepKey],
+    });
+    const orchestrator = new BlueGreenEc2Orchestrator(ctx.clients, ctx.configManager);
+    try {
+      const stepOut = await runLoggedApiOperation({
+        ctx,
+        operation: `ProvisionBlueGreenStep_${body.stepKey}`,
+        resourceType: 'ec2',
+        resourceId: body.config.appName,
+        changesSummary: {
+          stepKey: body.stepKey,
+          appName: body.config.appName,
+          domainName: body.config.domainName,
+        },
+        fn: () =>
+          orchestrator.provisionStep(
+            body.stepKey,
+            { ...body.config, accountId: active.accountId },
+            body.state ?? {},
+            tracker,
+          ),
+      });
+      return jsonResponse(200, {
+        ok: true,
+        jobId: tracker.jobId,
+        job: tracker.getSnapshot(),
+        ...stepOut,
+      });
+    } catch (error) {
+      tracker.failJob(error);
+      throw error;
+    }
+  }
+
+  // 3c. Validate live Blue/Green EC2, SSM, Target Groups, ALB Rule & Domain Health
+  if (method === 'POST' && path === '/api/bluegreen/validate') {
+    const body = parseJsonBody<{
+      jobId?: string;
+      region?: string;
+      domainName?: string;
+      healthCheckPath?: string;
+      albArn?: string;
+      listenerArn?: string;
+      listenerRuleArn?: string;
+      ec2InstanceId?: string;
+      blueTgArn?: string;
+      greenTgArn?: string;
+      repoUrlOrSlug?: string;
+      token?: string;
+      preferGhCli?: boolean;
+    }>(bodyText);
+
+    const tracker = ctx.logger.jobs.createTracker({
+      jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
+      title: `Validate Blue/Green Deployment: ${body.domainName || body.ec2InstanceId || 'stack'}`,
+      category: 'bluegreen-ec2',
+      stepNames: [
+        'Validate EC2 Instance & SSM Agent Online Status',
+        'Validate Blue & Green Target Group Health',
+        'Validate Shared ALB Host-Header Listener Rule',
+        'Probe Live Domain Health Endpoint',
+      ],
+    });
+    const orchestrator = new BlueGreenEc2Orchestrator(ctx.clients, ctx.configManager);
+    try {
+      const report = await orchestrator.validateDeployment(
+        {
+          region: body.region ?? active.region,
+          domainName: body.domainName,
+          healthCheckPath: body.healthCheckPath,
+          albArn: body.albArn,
+          listenerArn: body.listenerArn,
+          listenerRuleArn: body.listenerRuleArn,
+          ec2InstanceId: body.ec2InstanceId,
+          blueTgArn: body.blueTgArn,
+          greenTgArn: body.greenTgArn,
+        },
+        tracker,
+      );
+
+      if (body.repoUrlOrSlug) {
+        try {
+          const parsed = parseGitHubRepoInput(body.repoUrlOrSlug);
+          const branches = await ghClient.listBranches(
+            parsed.owner,
+            parsed.repo,
+            body.token,
+            body.preferGhCli ?? true,
+          );
+          report.checks.push({
+            id: 'github-repo',
+            label: 'GitHub Repository Reachable',
+            status: branches.length > 0 ? 'pass' : 'warn',
+            detail: `${parsed.owner}/${parsed.repo}: ${branches.length} branch(es) accessible (${branches.join(', ')})`,
+          });
+        } catch (err) {
+          report.checks.push({
+            id: 'github-repo',
+            label: 'GitHub Repository Reachable',
+            status: 'warn',
+            detail: `GitHub repo check skipped/failed: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
+
+      return jsonResponse(200, {
+        ok: true,
+        jobId: tracker.jobId,
+        job: tracker.getSnapshot(),
+        report,
       });
     } catch (error) {
       tracker.failJob(error);

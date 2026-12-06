@@ -330,5 +330,240 @@ describe('Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD', () => {
 
     // Frontend JS still parses cleanly
     expect(() => new Function(renderDashboardClientScript())).not.toThrow();
+    const uiJs = renderDashboardClientScript();
+    expect(uiJs).toContain('runBgSingleStepUi');
+    expect(uiJs).toContain('runNextBgStepUi');
+    expect(uiJs).toContain('validateBgDeploymentUi');
+    expect(uiJs).toContain('parseKvLines');
+  });
+
+  it('supports one-by-one provisioning steps with dependency guards and live stack validation', async () => {
+    const cfg = new ConfigManager(tempDir);
+    cfg.ensureInitialized();
+
+    const state = {
+      accountId: '123456789012',
+      arn: 'arn:aws:iam::123456789012:user/admin',
+      userId: 'AIDA123',
+      region: 'ap-south-1',
+      authMethod: 'named-profile' as const,
+      credentials: async () => ({ accessKeyId: 'a', secretAccessKey: 'b' }),
+    };
+    const mockedSession = { requireActive: () => state } as unknown as AwsSession;
+
+    const mockElbv2 = {
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          const name = cmd.constructor.name;
+          if (name === 'DescribeLoadBalancersCommand') {
+            return {
+              LoadBalancers: [
+                {
+                  LoadBalancerArn: 'arn:alb/shared',
+                  LoadBalancerName: 'shared-app-lb',
+                  VpcId: 'vpc-1',
+                  SecurityGroups: ['sg-alb'],
+                  DNSName: 'shared-app-lb.elb.amazonaws.com',
+                  CanonicalHostedZoneId: 'Z123',
+                },
+              ],
+            };
+          }
+          if (name === 'DescribeListenersCommand') {
+            return {
+              Listeners: [{ ListenerArn: 'arn:listener/443', Port: 443, Protocol: 'HTTPS' }],
+            };
+          }
+          if (name === 'DescribeRulesCommand') {
+            return {
+              Rules: [
+                {
+                  RuleArn: 'arn:rule/app-1',
+                  Priority: '10',
+                  Conditions: [
+                    { Field: 'host-header', HostHeaderConfig: { Values: ['crm.api.example.com'] } },
+                  ],
+                },
+              ],
+            };
+          }
+          if (name === 'DescribeLoadBalancerAttributesCommand') return { Attributes: [] };
+          if (name === 'CreateTargetGroupCommand') {
+            return { TargetGroups: [{ TargetGroupArn: `arn:tg/${cmd.input['Name']}` }] };
+          }
+          if (name === 'CreateRuleCommand') return { Rules: [{ RuleArn: 'arn:rule/app-1' }] };
+          if (name === 'DescribeTargetHealthCommand') {
+            return {
+              TargetHealthDescriptions: [
+                { Target: { Id: 'i-step-1', Port: 5001 }, TargetHealth: { State: 'healthy' } },
+              ],
+            };
+          }
+          return {};
+        },
+      ),
+    };
+    const mockEcr = {
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          if (cmd.constructor.name === 'CreateRepositoryCommand') {
+            return {
+              repository: {
+                repositoryName: cmd.input['repositoryName'],
+                repositoryUri: `123456789012.dkr.ecr.ap-south-1.amazonaws.com/${cmd.input['repositoryName']}`,
+              },
+            };
+          }
+          return {};
+        },
+      ),
+    };
+    const mockEc2 = {
+      send: vi.fn(async (cmd: { constructor: { name: string } }) => {
+        const name = cmd.constructor.name;
+        if (name === 'CreateSecurityGroupCommand') return { GroupId: 'sg-step-1' };
+        if (name === 'RunInstancesCommand') return { Instances: [{ InstanceId: 'i-step-1' }] };
+        if (name === 'DescribeInstancesCommand') {
+          return {
+            Reservations: [
+              {
+                Instances: [
+                  {
+                    InstanceId: 'i-step-1',
+                    State: { Name: 'running' },
+                    PrivateIpAddress: '10.0.1.15',
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        return {};
+      }),
+    };
+    const mockIam = {
+      send: vi.fn(
+        async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          const name = cmd.constructor.name;
+          if (name === 'GetRoleCommand') {
+            const err = new Error('not found');
+            err.name = 'NoSuchEntity';
+            throw err;
+          }
+          if (name === 'ListOpenIDConnectProvidersCommand') {
+            return {
+              OpenIDConnectProviderList: [
+                {
+                  Arn: 'arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com',
+                },
+              ],
+            };
+          }
+          if (name === 'CreateRoleCommand') {
+            return { Role: { Arn: `arn:aws:iam::123456789012:role/${cmd.input['RoleName']}` } };
+          }
+          if (name === 'CreateInstanceProfileCommand') {
+            return {
+              InstanceProfile: {
+                Arn: `arn:aws:iam::123456789012:instance-profile/${cmd.input['InstanceProfileName']}`,
+              },
+            };
+          }
+          return {};
+        },
+      ),
+    };
+    const mockSsm = {
+      send: vi.fn(async () => ({
+        InstanceInformationList: [{ InstanceId: 'i-step-1', PingStatus: 'Online' }],
+      })),
+    };
+    const mockR53 = { send: vi.fn(async () => ({ HostedZones: [] })) };
+
+    const clients = new AwsClientFactory(mockedSession, {
+      elbv2: mockElbv2 as never,
+      ecr: mockEcr as never,
+      ec2: mockEc2 as never,
+      iam: mockIam as never,
+      ssm: mockSsm as never,
+      route53: mockR53 as never,
+    });
+
+    const orchestrator = new BlueGreenEc2Orchestrator(clients, cfg);
+    const baseCfg = {
+      templateId: 'acme-crm-api',
+      appName: 'acme-crm-api',
+      environment: 'production' as const,
+      region: 'ap-south-1',
+      accountId: '123456789012',
+      domainName: 'crm.api.example.com',
+      albArn: 'arn:alb/shared',
+      listenerArn: 'arn:listener/443',
+      ec2: {
+        osFamily: 'amazon-linux-2023' as const,
+        amiId: 'ami-123',
+        instanceType: 't3.small',
+        subnetId: 'subnet-1',
+        associatePublicIp: false,
+        rootVolumeSizeGb: 30,
+      },
+      ecr: {
+        repositoryName: 'acme-crm-api',
+        useExisting: false,
+        imageTagMutability: 'IMMUTABLE' as const,
+      },
+      blueGreen: { bluePort: 5001, greenPort: 5002, containerPort: 80, healthCheckPath: '/health' },
+      github: {
+        repoUrlOrSlug: 'acme-corp/acme-crm-api',
+        sourceBranch: 'setup',
+        targetBranch: 'main',
+        createOidcRole: true,
+      },
+    };
+
+    // Out-of-order guard: EC2 step refuses cleanly before Security Group & IAM Role
+    await expect(orchestrator.provisionStep('ec2', baseCfg, {})).rejects.toThrow(/Step 1c/);
+
+    const s1 = await orchestrator.provisionStep('inspect-alb', baseCfg, {});
+    expect(s1.nextState.vpcId).toBe('vpc-1');
+
+    const s2 = await orchestrator.provisionStep('ecr', baseCfg, s1.nextState);
+    expect(s2.nextState.ecrRepositoryName).toBe('acme-crm-api');
+
+    const s3 = await orchestrator.provisionStep('sg-and-iam', baseCfg, s2.nextState);
+    expect(s3.nextState.securityGroupId).toBe('sg-step-1');
+
+    const s4 = await orchestrator.provisionStep('ec2', baseCfg, s3.nextState);
+    expect(s4.nextState.ec2InstanceId).toBe('i-step-1');
+
+    const s5 = await orchestrator.provisionStep('target-groups', baseCfg, s4.nextState);
+    expect(s5.nextState.blueTgArn).toContain('acme-crm-api-blue-tg');
+    expect(s5.nextState.greenTgArn).toContain('acme-crm-api-green-tg');
+
+    const s6 = await orchestrator.provisionStep('alb-rule-and-dns', baseCfg, s5.nextState);
+    expect(s6.nextState.listenerRuleArn).toBe('arn:rule/app-1');
+
+    const s7 = await orchestrator.provisionStep('oidc-and-manifest', baseCfg, s6.nextState);
+    expect(s7.result?.githubSecrets.EC2_INSTANCE_ID).toBe('i-step-1');
+    expect(s7.result?.githubSecrets.AWS_ROLE_ARN).toContain(
+      'acme-crm-api-production-github-deploy-role',
+    );
+
+    // Live stack validation checks EC2/SSM, Target Groups, ALB rule, and HTTP /health
+    const validation = await orchestrator.validateDeployment({
+      region: 'ap-south-1',
+      domainName: 'crm.api.example.com',
+      healthCheckPath: '/health',
+      albArn: 'arn:alb/shared',
+      listenerRuleArn: 'arn:rule/app-1',
+      ec2InstanceId: 'i-step-1',
+      blueTgArn: s5.nextState.blueTgArn,
+      greenTgArn: s5.nextState.greenTgArn,
+      fetchImpl: vi.fn(async () => new Response('ok', { status: 200 })) as unknown as typeof fetch,
+    });
+    expect(validation.ok).toBe(true);
+    expect(validation.checks.find((c) => c.id === 'ec2-ssm')?.status).toBe('pass');
+    expect(validation.checks.find((c) => c.id === 'alb-rule')?.status).toBe('pass');
+    expect(validation.checks.find((c) => c.id === 'http-health')?.status).toBe('pass');
   });
 });

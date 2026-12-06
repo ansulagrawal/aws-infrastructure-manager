@@ -255,6 +255,8 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
   const query = overrideRegion ? '?region=' + encodeURIComponent(overrideRegion) : '';
   const boot = await api('/api/bluegreen/bootstrap' + query);
   window._bgBoot = boot;
+  window._bgStepState = {};
+  window._bgStepStatus = {};
   if (boot.organization) state.org = boot.organization;
   const bgOrg = boot.organization || state.org || {};
 
@@ -275,7 +277,7 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
 
   main.innerHTML =
     '<div class="card"><h3><span>Blue/Green EC2 + ECR + Shared ALB + GitHub CI/CD (DotNet / PHP / Python)</span>' + ghPill + '</h3>' +
-      '<p class="muted">Templates matched to DotNet, PHP, and Python <code>.github/workflows/deploy.yml</code>. Every setting is editable and reconfigurable at any time.</p>' +
+      '<p class="muted">Deploy either <strong>One-by-One (Step 1a → 1g → Step 2 Secrets → Step 3 Merge → Step 4 Validate)</strong> or <strong>All Step 1 at Once</strong>. Every setting is editable and reconfigurable anytime.</p>' +
       '<div class="form-grid">' +
         '<div class="field"><label>Select Template / Server Preset</label><select id="bg-preset" onchange="applyBgPreset()">' + presets.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('') + '</select></div>' +
         '<div class="field"><label>AWS Region (reloadable anytime)</label><select id="bg-region" onchange="reloadBgRegion()">' + regionOpts + '</select></div>' +
@@ -285,8 +287,18 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
       '</div>' +
     '</div>' +
 
+    '<div class="card"><h3><span>Guided Deployment Stepper (One-by-One or Run All)</span><span id="bg-readiness-pill" class="badge warn-b">Step 1 Pending</span></h3>' +
+      '<div id="bg-stepper-bar" class="form-grid"></div>' +
+      '<div class="row-actions" style="margin-top:10px;">' +
+        '<button class="primary" onclick="runNextBgStepUi()">Run Next Incomplete Step (One-by-One)</button>' +
+        '<button onclick="provisionBgAwsUi()">Run All Step 1 AWS Resources (1a–1g)</button>' +
+        '<button onclick="validateBgDeploymentUi()">Step 4: Validate Live Stack &amp; Health</button>' +
+      '</div>' +
+    '</div>' +
+
     '<div class="grid-2">' +
-      '<div class="card"><h3>1. Shared ALB, Listener &amp; Route 53</h3>' +
+      '<div class="card"><h3><span>1. Shared ALB, Listener &amp; Route 53</span><button onclick="runBgSingleStepUi(\\'inspect-alb\\')">Run 1a: Inspect ALB</button></h3>' +
+        (!boot.albs.length ? '<div style="margin-bottom:8px;"><span class="badge warn-b">No ALBs found in region</span> <button onclick="switchPage(\\'alb-dns\\')">Create ALB First</button></div>' : '') +
         '<div class="form-grid">' +
           '<div class="field"><label>Shared ALB (e.g. ' + esc(bgOrg.sharedAlbName || 'shared-app-lb') + ')</label><select id="bg-alb" onchange="onBgAlbChange()">' +
             (boot.albs.length ? boot.albs.map((a) => '<option value="' + esc(a.arn) + '">' + esc(a.name + ' (' + a.vpcId + ')') + '</option>').join('') : '<option value="">No ALBs found in region</option>') +
@@ -297,9 +309,10 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
           '<div class="field"><label>Blue / Green Traffic Weights (%)</label><div class="row-actions"><input id="bg-blue-weight" type="number" value="100" min="0" max="100" style="width:85px;" /><span>/</span><input id="bg-green-weight" type="number" value="0" min="0" max="100" style="width:85px;" /></div></div>' +
           '<div class="field"><label>Route 53 Hosted Zone</label><select id="bg-r53"><option value="">External DNS (Show CNAME target)</option>' + boot.route53Zones.map((z) => '<option value="' + esc(z.id) + '">' + esc(z.name) + '</option>').join('') + '</select></div>' +
         '</div>' +
+        '<div class="row-actions" style="margin-top:8px;"><button onclick="runBgSingleStepUi(\\'alb-rule-and-dns\\')">Run 1f: Configure ALB Rule &amp; DNS</button></div>' +
       '</div>' +
 
-      '<div class="card"><h3>2. Dedicated ECR &amp; Blue/Green Target Groups</h3>' +
+      '<div class="card"><h3><span>2. Dedicated ECR &amp; Blue/Green Target Groups</span><span class="row-actions"><button onclick="runBgSingleStepUi(\\'ecr\\')">Run 1b: ECR</button><button onclick="runBgSingleStepUi(\\'target-groups\\')">Run 1e: TGs</button></span></h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>ECR Mode</label><select id="bg-ecr-mode"><option value="new">Create New Dedicated ECR Repo</option>' + boot.ecrRepositories.map((r) => '<option value="reuse:' + esc(r.name) + '">Reuse: ' + esc(r.name) + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>ECR Repository Name</label><input id="bg-ecr-name" /></div>' +
@@ -313,20 +326,21 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
     '</div>' +
 
     '<div class="grid-2">' +
-      '<div class="card"><h3>3. Dedicated EC2 Instance (Docker + SSM) & Security Group</h3>' +
+      '<div class="card"><h3><span>3. Dedicated EC2 Instance (Docker + SSM) &amp; Security Group</span><span class="row-actions"><button onclick="runBgSingleStepUi(\\'sg-and-iam\\')">Run 1c: SG+IAM</button><button onclick="runBgSingleStepUi(\\'ec2\\')">Run 1d: EC2</button></span></h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>EC2 Target</label><select id="bg-ec2-existing"><option value="">Launch New Dedicated EC2 (Docker+SSM)</option>' + boot.ec2Instances.map((i) => '<option value="' + esc(i.instanceId) + '">Reuse: ' + esc(i.instanceId + ' (' + i.name + ', ' + i.state + ')') + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>OS Family</label><select id="bg-os" onchange="onBgOsChange()"><option value="amazon-linux-2023">Amazon Linux 2023</option><option value="ubuntu">Ubuntu LTS</option></select></div>' +
           '<div class="field"><label>AMI ID</label><select id="bg-ami"></select></div>' +
           '<div class="field"><label>Instance Type</label><select id="bg-itype">' + instanceTypes.map((t) => '<option value="' + t + '"' + (t === 't3.small' ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>VPC Subnet (filtered by ALB VPC)</label><select id="bg-subnet"></select></div>' +
+          '<div class="field"><label>Public IP on New EC2 (enable if subnet has no NAT)</label><select id="bg-ec2-pubip"><option value="false">false (Private/NAT/VPC Endpoints)</option><option value="true">true (Public Subnet Internet Egress)</option></select></div>' +
           '<div class="field"><label>Key Pair (optional; SSM enabled)</label><select id="bg-key"><option value="">None (SSM Only)</option>' + boot.keyPairs.map((k) => '<option value="' + esc(k.name) + '">' + esc(k.name) + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>Security Group</label><select id="bg-sg"><option value="">Create Isolated SG (Ports 5001/5002 from ALB SG only)</option>' + boot.securityGroups.map((g) => '<option value="' + esc(g.groupId) + '">Reuse: ' + esc(g.groupId + ' (' + g.groupName + ')') + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>EC2 IAM Instance Profile</label><select id="bg-iam-prof"><option value="">Create SSM + ECR Pull Role</option>' + boot.instanceProfiles.map((p) => '<option value="' + esc(p.name) + '">Reuse: ' + esc(p.name) + '</option>').join('') + '</select></div>' +
         '</div>' +
       '</div>' +
 
-      '<div class="card"><h3>4. GitHub Repository, OIDC Role & Branch Merge</h3>' +
+      '<div class="card"><h3><span>4. GitHub Repository, OIDC Role &amp; Branch Merge</span><button onclick="runBgSingleStepUi(\\'oidc-and-manifest\\')">Run 1g: OIDC+Manifest</button></h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>GitHub Repo URL or owner/repo</label><input id="bg-gh-repo" /></div>' +
           '<div class="field"><label>GitHub Auth Method</label><select id="bg-gh-mode"><option value="gh"' + (boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use local gh CLI (when authenticated)</option><option value="pat"' + (!boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use GitHub PAT (in-memory only)</option></select></div>' +
@@ -344,21 +358,29 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
       '</div>' +
     '</div>' +
 
-    '<div class="card"><h3>5. GitHub Secrets &amp; Variables Preview (Editable Anytime)</h3>' +
+    '<div class="card"><h3><span>5. GitHub Secrets &amp; Variables Preview (Auto-Filled by Step 1 / Editable Anytime)</span><span id="bg-secrets-status" class="badge warn-b">Waiting for Step 1 outputs</span></h3>' +
       '<div class="form-grid">' +
-        '<div class="field"><label>AWS_ROLE_ARN</label><input id="sec-role" /></div>' +
-        '<div class="field"><label>AWS_REGION</label><input id="sec-region" value="' + esc(boot.session.region) + '" /></div>' +
-        '<div class="field"><label>AWS_ACCOUNT_ID</label><input id="sec-acct" value="' + esc(boot.session.accountId) + '" /></div>' +
-        '<div class="field"><label>ECR_REPOSITORY</label><input id="sec-ecr" /></div>' +
-        '<div class="field"><label>EC2_INSTANCE_ID</label><input id="sec-ec2" /></div>' +
-        '<div class="field"><label>BLUE_TG_ARN</label><input id="sec-btg" /></div>' +
-        '<div class="field"><label>GREEN_TG_ARN</label><input id="sec-gtg" /></div>' +
-        '<div class="field"><label>LISTENER_RULE_ARN</label><input id="sec-rule" /></div>' +
+        '<div class="field"><label>AWS_ROLE_ARN (from 1g)</label><input id="sec-role" oninput="renderBgStepperUi()" /></div>' +
+        '<div class="field"><label>AWS_REGION</label><input id="sec-region" value="' + esc(boot.session.region) + '" oninput="renderBgStepperUi()" /></div>' +
+        '<div class="field"><label>AWS_ACCOUNT_ID</label><input id="sec-acct" value="' + esc(boot.session.accountId) + '" oninput="renderBgStepperUi()" /></div>' +
+        '<div class="field"><label>ECR_REPOSITORY (from 1b)</label><input id="sec-ecr" oninput="renderBgStepperUi()" /></div>' +
+        '<div class="field"><label>EC2_INSTANCE_ID (from 1d)</label><input id="sec-ec2" oninput="renderBgStepperUi()" /></div>' +
+        '<div class="field"><label>BLUE_TG_ARN (from 1e)</label><input id="sec-btg" oninput="renderBgStepperUi()" /></div>' +
+        '<div class="field"><label>GREEN_TG_ARN (from 1e)</label><input id="sec-gtg" oninput="renderBgStepperUi()" /></div>' +
+        '<div class="field"><label>LISTENER_RULE_ARN (from 1f)</label><input id="sec-rule" oninput="renderBgStepperUi()" /></div>' +
       '</div>' +
-      '<div class="row-actions">' +
-        '<button class="primary" onclick="pushGitHubSecretsUi(false)">Step 2: Push Secrets &amp; Variables to GitHub</button>' +
-        '<button class="warn" onclick="pushGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars &amp; Merge Branch</button>' +
-        '<button onclick="mergeGitHubBranchOnlyUi()">Step 3 Only: Merge Branch</button>' +
+      '<div class="grid-2" style="margin-top:10px;">' +
+        '<div class="field"><label>Extra Repository / Server Secrets (optional KEY=VALUE per line)</label><textarea id="sec-extra-secrets" rows="3" placeholder="DB_CONNECTION_STRING=...&#10;JWT_SECRET=..."></textarea></div>' +
+        '<div class="field"><label>Extra Repository Variables (optional KEY=VALUE per line)</label><textarea id="sec-extra-vars" rows="3" placeholder="ASPNETCORE_ENVIRONMENT=Production"></textarea></div>' +
+      '</div>' +
+      '<div class="row-actions" style="margin-top:10px;align-items:center;">' +
+        '<label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px;"><input type="checkbox" id="bg-unlock-secrets" onchange="renderBgStepperUi()" /> Allow Step 2/3 even if some Step 1 fields are empty</label>' +
+      '</div>' +
+      '<div class="row-actions" style="margin-top:8px;">' +
+        '<button id="btn-bg-step2" class="primary" onclick="pushGitHubSecretsUi(false)">Step 2: Push Secrets &amp; Variables to GitHub</button>' +
+        '<button id="btn-bg-step23" class="warn" onclick="pushGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars &amp; Merge Branch</button>' +
+        '<button id="btn-bg-step3" onclick="mergeGitHubBranchOnlyUi()">Step 3 Only: Merge Branch</button>' +
+        '<button onclick="validateBgDeploymentUi()">Step 4: Validate Deployment</button>' +
       '</div>' +
     '</div>' +
     '<div id="bg-step-box"></div>' +
@@ -367,6 +389,7 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
   onBgOsChange();
   onBgAlbChange();
   applyBgPreset();
+  renderBgStepperUi();
 }
 
 function applyBgPreset() {
@@ -543,57 +566,247 @@ async function saveBgTemplateUi() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
+function parseKvLines(text) {
+  const out = {};
+  for (const rawLine of String(text || '').split('\\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const k = line.slice(0, eq).trim();
+    const v = line.slice(eq + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+function collectBgConfigPayload() {
+  const ecrMode = document.getElementById('bg-ecr-mode').value;
+  const useExistingEcr = ecrMode.startsWith('reuse:');
+  const repoName = useExistingEcr ? ecrMode.slice(6) : document.getElementById('bg-ecr-name').value.trim();
+  const roleChoice = document.getElementById('bg-oidc-role').value;
+  const st = window._bgStepState || {};
+
+  return {
+    templateId: document.getElementById('bg-preset').value,
+    appName: document.getElementById('bg-app').value.trim(),
+    environment: document.getElementById('bg-env').value,
+    region: document.getElementById('bg-region').value,
+    domainName: document.getElementById('bg-domain').value.trim(),
+    albArn: document.getElementById('bg-alb').value,
+    listenerArn: document.getElementById('bg-listener').value,
+    existingListenerRuleArn: document.getElementById('bg-rule-existing').value || document.getElementById('sec-rule').value.trim() || undefined,
+    listenerRulePriority: Number(document.getElementById('bg-priority').value),
+    route53HostedZoneId: document.getElementById('bg-r53').value || undefined,
+    ec2: {
+      existingInstanceId: document.getElementById('bg-ec2-existing').value || document.getElementById('sec-ec2').value.trim() || st.ec2InstanceId || undefined,
+      osFamily: document.getElementById('bg-os').value,
+      amiId: document.getElementById('bg-ami').value,
+      instanceType: document.getElementById('bg-itype').value,
+      subnetId: document.getElementById('bg-subnet').value,
+      keyName: document.getElementById('bg-key').value || undefined,
+      associatePublicIp: document.getElementById('bg-ec2-pubip')?.value === 'true',
+      rootVolumeSizeGb: 30,
+      existingSecurityGroupId: document.getElementById('bg-sg').value || st.securityGroupId || undefined,
+      existingInstanceProfileNameOrArn: document.getElementById('bg-iam-prof').value || st.ec2IamProfile || undefined,
+    },
+    ecr: {
+      repositoryName: repoName,
+      useExisting: useExistingEcr,
+      imageTagMutability: document.getElementById('bg-ecr-mut').value,
+    },
+    blueGreen: {
+      bluePort: Number(document.getElementById('bg-blue-port').value),
+      greenPort: Number(document.getElementById('bg-green-port').value),
+      containerPort: Number(document.getElementById('bg-container-port').value),
+      healthCheckPath: document.getElementById('bg-health').value.trim(),
+      existingBlueTgArn: document.getElementById('bg-blue-tg').value || document.getElementById('sec-btg').value.trim() || st.blueTgArn || undefined,
+      existingGreenTgArn: document.getElementById('bg-green-tg').value || document.getElementById('sec-gtg').value.trim() || st.greenTgArn || undefined,
+    },
+    github: {
+      repoUrlOrSlug: document.getElementById('bg-gh-repo').value.trim(),
+      sourceBranch: document.getElementById('bg-src-branch').value,
+      targetBranch: document.getElementById('bg-tgt-branch').value,
+      existingAwsRoleArn: roleChoice || document.getElementById('sec-role').value.trim() || st.awsRoleArn || undefined,
+      createOidcRole: !roleChoice,
+    },
+  };
+}
+
+function applyBgStepStateToInputs(st) {
+  if (!st) return;
+  if (st.ecrRepositoryName) document.getElementById('sec-ecr').value = st.ecrRepositoryName;
+  if (st.ec2InstanceId) document.getElementById('sec-ec2').value = st.ec2InstanceId;
+  if (st.blueTgArn) document.getElementById('sec-btg').value = st.blueTgArn;
+  if (st.greenTgArn) document.getElementById('sec-gtg').value = st.greenTgArn;
+  if (st.listenerRuleArn) document.getElementById('sec-rule').value = st.listenerRuleArn;
+  if (st.awsRoleArn) document.getElementById('sec-role').value = st.awsRoleArn;
+  if (st.suggestedRulePriority) document.getElementById('bg-priority').value = st.suggestedRulePriority;
+}
+
+function renderBgStepperUi() {
+  const bar = document.getElementById('bg-stepper-bar');
+  if (!bar) return;
+  const steps = (window._bgBoot?.oneByOneSteps) || [
+    { key: 'inspect-alb', label: '1a. ALB & Listener' },
+    { key: 'ecr', label: '1b. ECR Repo' },
+    { key: 'sg-and-iam', label: '1c. SG & IAM' },
+    { key: 'ec2', label: '1d. EC2 Host' },
+    { key: 'target-groups', label: '1e. Blue/Green TGs' },
+    { key: 'alb-rule-and-dns', label: '1f. ALB Rule & DNS' },
+    { key: 'oidc-and-manifest', label: '1g. OIDC & Manifest' },
+  ];
+  const st = window._bgStepStatus || {};
+
+  const requiredFilled = [
+    ['AWS_ROLE_ARN', document.getElementById('sec-role')?.value.trim()],
+    ['AWS_REGION', document.getElementById('sec-region')?.value.trim()],
+    ['AWS_ACCOUNT_ID', document.getElementById('sec-acct')?.value.trim()],
+    ['ECR_REPOSITORY', document.getElementById('sec-ecr')?.value.trim()],
+    ['EC2_INSTANCE_ID', document.getElementById('sec-ec2')?.value.trim()],
+    ['BLUE_TG_ARN', document.getElementById('sec-btg')?.value.trim()],
+    ['GREEN_TG_ARN', document.getElementById('sec-gtg')?.value.trim()],
+    ['LISTENER_RULE_ARN', document.getElementById('sec-rule')?.value.trim()],
+  ];
+  const missing = requiredFilled.filter(([, v]) => !v).map(([k]) => k);
+  const unlockOverride = Boolean(document.getElementById('bg-unlock-secrets')?.checked);
+  const secretsReady = missing.length === 0;
+
+  bar.innerHTML = steps.map((s) => {
+    const stateVal = st[s.key] || 'pending';
+    return '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+        '<strong style="font-size:12px;">' + esc(s.label) + '</strong>' + badge(stateVal === 'done' ? 'succeeded' : stateVal) +
+      '</div>' +
+      '<div class="row-actions" style="margin-top:6px;">' +
+        '<button onclick="runBgSingleStepUi(\\'' + esc(s.key) + '\\')">' + (stateVal === 'done' ? 'Re-run' : 'Run Step') + '</button>' +
+      '</div>' +
+    '</div>';
+  }).join('') +
+  '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="font-size:12px;">2. GitHub Secrets</strong>' + badge(st['github-secrets'] === 'done' ? 'succeeded' : (secretsReady ? 'active' : 'pending')) + '</div>' +
+    '<div class="row-actions" style="margin-top:6px;"><button onclick="pushGitHubSecretsUi(false)">Push Secrets</button></div>' +
+  '</div>' +
+  '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="font-size:12px;">3. Merge Branch</strong>' + badge(st['github-merge'] === 'done' ? 'succeeded' : 'pending') + '</div>' +
+    '<div class="row-actions" style="margin-top:6px;"><button onclick="mergeGitHubBranchOnlyUi()">Merge</button></div>' +
+  '</div>' +
+  '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="font-size:12px;">4. Validate Live</strong>' + badge(st['validate'] === 'done' ? 'succeeded' : 'pending') + '</div>' +
+    '<div class="row-actions" style="margin-top:6px;"><button onclick="validateBgDeploymentUi()">Validate</button></div>' +
+  '</div>';
+
+  const pill = document.getElementById('bg-readiness-pill');
+  if (pill) {
+    pill.className = 'badge ' + (secretsReady ? 'ok' : 'warn-b');
+    pill.textContent = secretsReady ? 'Step 1 Ready for Step 2' : 'Missing: ' + missing.length + ' Step 1 output(s)';
+  }
+  const secStatus = document.getElementById('bg-secrets-status');
+  if (secStatus) {
+    secStatus.className = 'badge ' + (secretsReady ? 'ok' : 'warn-b');
+    secStatus.textContent = secretsReady
+      ? 'All 8 secrets ready to push'
+      : 'Complete Step 1 (missing: ' + missing.join(', ') + ')';
+  }
+  const b2 = document.getElementById('btn-bg-step2');
+  const b23 = document.getElementById('btn-bg-step23');
+  if (b2) b2.disabled = !secretsReady && !unlockOverride;
+  if (b23) b23.disabled = !secretsReady && !unlockOverride;
+}
+
+async function runBgSingleStepUi(stepKey) {
+  try {
+    const payload = collectBgConfigPayload();
+    const res = await runWithStepTracking('bg-step-box', (jobId) =>
+      api('/api/bluegreen/provision-step', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          stepKey,
+          config: payload,
+          state: window._bgStepState || {},
+        }),
+      }),
+    );
+    if (res.job) upsertJobSnapshot(res.job);
+    window._bgStepState = { ...(window._bgStepState || {}), ...(res.nextState || {}) };
+    window._bgStepStatus = { ...(window._bgStepStatus || {}), [stepKey]: 'done' };
+    applyBgStepStateToInputs(window._bgStepState);
+    if (res.result) {
+      document.getElementById('sec-role').value = res.result.githubSecrets.AWS_ROLE_ARN;
+      document.getElementById('sec-ecr').value = res.result.githubSecrets.ECR_REPOSITORY;
+      document.getElementById('sec-ec2').value = res.result.githubSecrets.EC2_INSTANCE_ID;
+      document.getElementById('sec-btg').value = res.result.githubSecrets.BLUE_TG_ARN;
+      document.getElementById('sec-gtg').value = res.result.githubSecrets.GREEN_TG_ARN;
+      document.getElementById('sec-rule').value = res.result.githubSecrets.LISTENER_RULE_ARN;
+    }
+    renderBgStepperUi();
+    document.getElementById('bg-out').innerHTML =
+      '<div class="card"><h3>Step Complete: ' + esc(stepKey) + '</h3><p>' + esc(res.message || '') + '</p><pre class="codebox">' + esc(JSON.stringify(res.nextState || res.result || res, null, 2)) + '</pre></div>';
+    toast(res.message || ('Step ' + stepKey + ' completed!'), 'success');
+  } catch (e) {
+    window._bgStepStatus = { ...(window._bgStepStatus || {}), [stepKey]: 'failed' };
+    renderBgStepperUi();
+    toast(e.message, 'error');
+  }
+}
+
+async function runNextBgStepUi() {
+  const order = ['inspect-alb', 'ecr', 'sg-and-iam', 'ec2', 'target-groups', 'alb-rule-and-dns', 'oidc-and-manifest'];
+  const st = window._bgStepStatus || {};
+  const nextStep = order.find((k) => st[k] !== 'done');
+  if (nextStep) {
+    await runBgSingleStepUi(nextStep);
+    return;
+  }
+  if (st['github-secrets'] !== 'done') {
+    await pushGitHubSecretsUi(false);
+    return;
+  }
+  if (st['github-merge'] !== 'done') {
+    await mergeGitHubBranchOnlyUi();
+    return;
+  }
+  await validateBgDeploymentUi();
+}
+
+async function validateBgDeploymentUi() {
+  try {
+    const res = await runWithStepTracking('bg-step-box', (jobId) =>
+      api('/api/bluegreen/validate', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          region: document.getElementById('bg-region').value,
+          domainName: document.getElementById('bg-domain').value.trim(),
+          healthCheckPath: document.getElementById('bg-health').value.trim(),
+          albArn: document.getElementById('bg-alb').value || undefined,
+          listenerArn: document.getElementById('bg-listener').value || undefined,
+          listenerRuleArn: document.getElementById('sec-rule').value.trim() || document.getElementById('bg-rule-existing').value || undefined,
+          ec2InstanceId: document.getElementById('sec-ec2').value.trim() || document.getElementById('bg-ec2-existing').value || undefined,
+          blueTgArn: document.getElementById('sec-btg').value.trim() || document.getElementById('bg-blue-tg').value || undefined,
+          greenTgArn: document.getElementById('sec-gtg').value.trim() || document.getElementById('bg-green-tg').value || undefined,
+          repoUrlOrSlug: document.getElementById('bg-gh-repo').value.trim() || undefined,
+          token: document.getElementById('bg-gh-token').value || undefined,
+          preferGhCli: document.getElementById('bg-gh-mode').value === 'gh',
+        }),
+      }),
+    );
+    if (res.job) upsertJobSnapshot(res.job);
+    const rep = res.report;
+    window._bgStepStatus = { ...(window._bgStepStatus || {}), validate: rep.ok ? 'done' : 'failed' };
+    renderBgStepperUi();
+    document.getElementById('bg-out').innerHTML =
+      '<div class="card"><h3><span>Step 4: Deployment Validation (' + esc(rep.summary) + ')</span>' + badge(rep.ok ? 'succeeded' : 'failed') + '</h3>' +
+      table(['Check', 'Status', 'Details'], rep.checks.map((c) => [esc(c.label), badge(c.status === 'pass' ? 'succeeded' : c.status === 'fail' ? 'failed' : 'warn'), esc(c.detail)])) +
+      '</div>';
+    toast('Validation: ' + rep.summary, rep.ok ? 'success' : 'warn');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
 async function provisionBgAwsUi() {
   try {
-    const ecrMode = document.getElementById('bg-ecr-mode').value;
-    const useExistingEcr = ecrMode.startsWith('reuse:');
-    const repoName = useExistingEcr ? ecrMode.slice(6) : document.getElementById('bg-ecr-name').value.trim();
-    const roleChoice = document.getElementById('bg-oidc-role').value;
-
-    const payload = {
-      templateId: document.getElementById('bg-preset').value,
-      appName: document.getElementById('bg-app').value.trim(),
-      environment: document.getElementById('bg-env').value,
-      region: document.getElementById('bg-region').value,
-      domainName: document.getElementById('bg-domain').value.trim(),
-      albArn: document.getElementById('bg-alb').value,
-      listenerArn: document.getElementById('bg-listener').value,
-      existingListenerRuleArn: document.getElementById('bg-rule-existing').value || undefined,
-      listenerRulePriority: Number(document.getElementById('bg-priority').value),
-      route53HostedZoneId: document.getElementById('bg-r53').value || undefined,
-      ec2: {
-        existingInstanceId: document.getElementById('bg-ec2-existing').value || undefined,
-        osFamily: document.getElementById('bg-os').value,
-        amiId: document.getElementById('bg-ami').value,
-        instanceType: document.getElementById('bg-itype').value,
-        subnetId: document.getElementById('bg-subnet').value,
-        keyName: document.getElementById('bg-key').value || undefined,
-        associatePublicIp: false,
-        rootVolumeSizeGb: 30,
-        existingSecurityGroupId: document.getElementById('bg-sg').value || undefined,
-        existingInstanceProfileNameOrArn: document.getElementById('bg-iam-prof').value || undefined,
-      },
-      ecr: {
-        repositoryName: repoName,
-        useExisting: useExistingEcr,
-        imageTagMutability: document.getElementById('bg-ecr-mut').value,
-      },
-      blueGreen: {
-        bluePort: Number(document.getElementById('bg-blue-port').value),
-        greenPort: Number(document.getElementById('bg-green-port').value),
-        containerPort: Number(document.getElementById('bg-container-port').value),
-        healthCheckPath: document.getElementById('bg-health').value.trim(),
-        existingBlueTgArn: document.getElementById('bg-blue-tg').value || undefined,
-        existingGreenTgArn: document.getElementById('bg-green-tg').value || undefined,
-      },
-      github: {
-        repoUrlOrSlug: document.getElementById('bg-gh-repo').value.trim(),
-        sourceBranch: document.getElementById('bg-src-branch').value,
-        targetBranch: document.getElementById('bg-tgt-branch').value,
-        existingAwsRoleArn: roleChoice || undefined,
-        createOidcRole: !roleChoice,
-      },
-    };
+    const payload = collectBgConfigPayload();
 
     toast('Provisioning isolated AWS resources (step-by-step logs active)...', 'info');
     const res = await runWithStepTracking('bg-step-box', (jobId) =>
@@ -609,6 +822,30 @@ async function provisionBgAwsUi() {
     document.getElementById('sec-btg').value = r.githubSecrets.BLUE_TG_ARN;
     document.getElementById('sec-gtg').value = r.githubSecrets.GREEN_TG_ARN;
     document.getElementById('sec-rule').value = r.githubSecrets.LISTENER_RULE_ARN;
+
+    window._bgStepState = {
+      ecrRepositoryName: r.ecrRepositoryName,
+      ecrRepositoryUri: r.ecrRepositoryUri,
+      securityGroupId: r.securityGroupId,
+      ec2IamProfile: r.ec2IamProfile,
+      ec2InstanceId: r.ec2InstanceId,
+      blueTgArn: r.blueTargetGroupArn,
+      greenTgArn: r.greenTargetGroupArn,
+      listenerRuleArn: r.listenerRuleArn,
+      awsRoleArn: r.awsRoleArn,
+      dnsStatus: r.dnsStatus,
+    };
+    window._bgStepStatus = {
+      ...(window._bgStepStatus || {}),
+      'inspect-alb': 'done',
+      ecr: 'done',
+      'sg-and-iam': 'done',
+      ec2: 'done',
+      'target-groups': 'done',
+      'alb-rule-and-dns': 'done',
+      'oidc-and-manifest': 'done',
+    };
+    renderBgStepperUi();
 
     document.getElementById('bg-out').innerHTML =
       '<div class="card"><h3>Provisioned AWS Resources (' + esc(r.appName) + ')</h3><p class="muted">' + esc(r.dnsStatus) + '</p><pre class="codebox">' + esc(JSON.stringify(r, null, 2)) + '</pre></div>';
@@ -665,6 +902,23 @@ async function pushGitHubSecretsUi(alsoMerge) {
       return;
     }
 
+    const extraSecrets = parseKvLines(document.getElementById('sec-extra-secrets')?.value);
+    const extraVars = parseKvLines(document.getElementById('sec-extra-vars')?.value);
+    const rawSecrets = {
+      AWS_ROLE_ARN: document.getElementById('sec-role').value.trim(),
+      AWS_REGION: document.getElementById('sec-region').value.trim(),
+      AWS_ACCOUNT_ID: document.getElementById('sec-acct').value.trim(),
+      ECR_REPOSITORY: document.getElementById('sec-ecr').value.trim(),
+      EC2_INSTANCE_ID: document.getElementById('sec-ec2').value.trim(),
+      BLUE_TG_ARN: document.getElementById('sec-btg').value.trim(),
+      GREEN_TG_ARN: document.getElementById('sec-gtg').value.trim(),
+      LISTENER_RULE_ARN: document.getElementById('sec-rule').value.trim(),
+      ...extraSecrets,
+    };
+    const filteredSecrets = Object.fromEntries(
+      Object.entries(rawSecrets).filter(([, v]) => String(v || '').trim().length > 0),
+    );
+
     const res = await runWithStepTracking('bg-step-box', (jobId) =>
       api('/api/github/configure', {
         method: 'POST',
@@ -673,22 +927,14 @@ async function pushGitHubSecretsUi(alsoMerge) {
           repoUrlOrSlug,
           token: token || undefined,
           preferGhCli,
-          secrets: {
-            AWS_ROLE_ARN: document.getElementById('sec-role').value.trim(),
-            AWS_REGION: document.getElementById('sec-region').value.trim(),
-            AWS_ACCOUNT_ID: document.getElementById('sec-acct').value.trim(),
-            ECR_REPOSITORY: document.getElementById('sec-ecr').value.trim(),
-            EC2_INSTANCE_ID: document.getElementById('sec-ec2').value.trim(),
-            BLUE_TG_ARN: document.getElementById('sec-btg').value.trim(),
-            GREEN_TG_ARN: document.getElementById('sec-gtg').value.trim(),
-            LISTENER_RULE_ARN: document.getElementById('sec-rule').value.trim(),
-          },
+          secrets: filteredSecrets,
           variables: {
             APP_NAME: document.getElementById('bg-app').value.trim(),
             BLUE_PORT: document.getElementById('bg-blue-port').value.trim(),
             GREEN_PORT: document.getElementById('bg-green-port').value.trim(),
             CONTAINER_PORT: document.getElementById('bg-container-port').value.trim(),
             HEALTH_PATH: document.getElementById('bg-health').value.trim(),
+            ...extraVars,
           },
           mergeBranch: alsoMerge ? { base: tgt, head: src } : undefined,
         }),
@@ -696,6 +942,12 @@ async function pushGitHubSecretsUi(alsoMerge) {
     );
 
     if (res.job) upsertJobSnapshot(res.job);
+    window._bgStepStatus = {
+      ...(window._bgStepStatus || {}),
+      'github-secrets': 'done',
+      ...(res.mergeRes ? { 'github-merge': 'done' } : {}),
+    };
+    renderBgStepperUi();
     document.getElementById('bg-out').innerHTML = '<div class="card"><h3>GitHub Configuration Result (' + esc(res.secretsRes.method) + ')</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
     toast('GitHub secrets & variables updated via ' + res.secretsRes.method + (res.mergeRes ? ' + merged!' : '!'), 'success');
   } catch (e) { toast(e.message, 'error'); }
@@ -707,16 +959,21 @@ async function mergeGitHubBranchOnlyUi() {
   const tgt = document.getElementById('bg-tgt-branch').value;
   if (!confirm('Merge branch "' + src + '" into "' + tgt + '" on ' + repoUrlOrSlug + '?')) return;
   try {
-    const res = await api('/api/github/merge', {
-      method: 'POST',
-      body: JSON.stringify({
-        repoUrlOrSlug,
-        token: document.getElementById('bg-gh-token').value || undefined,
-        preferGhCli: document.getElementById('bg-gh-mode').value === 'gh',
-        base: tgt,
-        head: src,
+    const res = await runWithStepTracking('bg-step-box', (jobId) =>
+      api('/api/github/merge', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          repoUrlOrSlug,
+          token: document.getElementById('bg-gh-token').value || undefined,
+          preferGhCli: document.getElementById('bg-gh-mode').value === 'gh',
+          base: tgt,
+          head: src,
+        }),
       }),
-    });
+    );
+    window._bgStepStatus = { ...(window._bgStepStatus || {}), 'github-merge': 'done' };
+    renderBgStepperUi();
     toast(res.message, 'success');
   } catch (e) { toast(e.message, 'error'); }
 }

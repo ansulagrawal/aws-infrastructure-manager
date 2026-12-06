@@ -107,9 +107,11 @@ Every page includes the toggleable bottom **Live Server Logs & Step Progress** d
 
 | Method & Path | Purpose |
 | --- | --- |
-| `GET /api/bluegreen/bootstrap` | Load live ALBs, TGs, VPCs, Subnets, SGs, AMIs, KeyPairs, ECR, IAM, Route 53, GitHub & presets |
+| `GET /api/bluegreen/bootstrap` | Load live ALBs, TGs, VPCs, Subnets, SGs, AMIs, KeyPairs, ECR, IAM, Route 53, GitHub, one-by-one step list, & presets |
 | `POST /api/bluegreen/templates` | Save reusable `.bluegreen.yaml` preset |
-| `POST /api/bluegreen/provision` | Execute 10-step `BlueGreenEc2Orchestrator` |
+| `POST /api/bluegreen/provision` | Execute full 10-step `BlueGreenEc2Orchestrator` |
+| `POST /api/bluegreen/provision-step` | Execute a single one-by-one Blue/Green step (`inspect-alb`, `ecr`, `sg-and-iam`, `ec2`, `target-groups`, `alb-rule-and-dns`, `oidc-and-manifest`) |
+| `POST /api/bluegreen/validate` | Run live deployment validation across EC2/SSM status, Blue/Green Target Group health, ALB host rule, GitHub reachability, and HTTPS `/health` probe |
 | `POST /api/bluegreen/reconfigure` | Update ALB rule, priority, or Blue/Green Target Group weights later |
 | `GET /api/react-frontend/bootstrap` | Load S3 buckets, CloudFront distributions, `us-east-1` ACM certs, Route 53 zones, GitHub & presets |
 | `POST /api/react-frontend/templates` | Save reusable `.frontend.yaml` preset |

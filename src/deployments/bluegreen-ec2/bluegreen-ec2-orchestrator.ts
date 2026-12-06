@@ -7,6 +7,7 @@ import {
   ListOpenIDConnectProvidersCommand,
   PutRolePolicyCommand,
 } from '@aws-sdk/client-iam';
+import { DescribeInstanceInformationCommand } from '@aws-sdk/client-ssm';
 import type { AwsClientFactory } from '../../aws/clients/client-factory.js';
 import type { ConfigManager } from '../../config/config-manager.js';
 import { type OrganizationOverrides, resolveOrgDefaults } from '../../config/org-defaults.js';
@@ -423,6 +424,93 @@ export const BLUEGREEN_PROVISION_STEPS = [
   'Create GitHub OIDC Deploy Role & Save Manifest',
 ];
 
+export type BlueGreenStepKey =
+  | 'inspect-alb'
+  | 'ecr'
+  | 'sg-and-iam'
+  | 'ec2'
+  | 'target-groups'
+  | 'alb-rule-and-dns'
+  | 'oidc-and-manifest';
+
+export const BLUEGREEN_ONE_BY_ONE_STEPS: Array<{
+  key: BlueGreenStepKey;
+  label: string;
+  description: string;
+}> = [
+  {
+    key: 'inspect-alb',
+    label: '1a. Inspect ALB & Listener',
+    description: 'Validate shared ALB, VPC ID, ALB Security Groups, and listener priority',
+  },
+  {
+    key: 'ecr',
+    label: '1b. ECR Repository',
+    description: 'Create or reuse dedicated Amazon ECR repository',
+  },
+  {
+    key: 'sg-and-iam',
+    label: '1c. Security Group & IAM Role',
+    description: 'Create isolated EC2 Security Group + SSM/ECR Instance Profile',
+  },
+  {
+    key: 'ec2',
+    label: '1d. EC2 Docker + SSM Host',
+    description: 'Launch or reuse dedicated EC2 instance with Docker & SSM agent',
+  },
+  {
+    key: 'target-groups',
+    label: '1e. Blue & Green Target Groups',
+    description: 'Create or reuse Blue (5001) & Green (5002) HTTP Target Groups',
+  },
+  {
+    key: 'alb-rule-and-dns',
+    label: '1f. ALB Rule & Route 53 DNS',
+    description: 'Wire host-header weighted ALB listener rule & optional Route 53 Alias',
+  },
+  {
+    key: 'oidc-and-manifest',
+    label: '1g. GitHub OIDC Role & Manifest',
+    description: 'Create scoped GitHub Actions OIDC deploy role & save deployment manifest',
+  },
+];
+
+export interface BlueGreenStepState {
+  vpcId?: string;
+  albName?: string;
+  albDnsName?: string;
+  albCanonicalHostedZoneId?: string;
+  albSgIds?: string[];
+  existingRulesCount?: number;
+  suggestedRulePriority?: number;
+  ecrRepositoryName?: string;
+  ecrRepositoryUri?: string;
+  securityGroupId?: string;
+  ec2IamProfile?: string;
+  ec2InstanceId?: string;
+  blueTgArn?: string;
+  blueTgName?: string;
+  greenTgArn?: string;
+  greenTgName?: string;
+  listenerRuleArn?: string;
+  listenerRulePriority?: number;
+  dnsStatus?: string;
+  awsRoleArn?: string;
+}
+
+export interface BlueGreenValidationCheck {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface BlueGreenValidationReport {
+  ok: boolean;
+  summary: string;
+  checks: BlueGreenValidationCheck[];
+}
+
 async function runTracked<T>(
   tracker: StepTracker | undefined,
   stepName: string,
@@ -537,44 +625,828 @@ export class BlueGreenEc2Orchestrator {
     };
   }
 
+  private async inspectSharedAlbInternal(config: BlueGreenEc2TemplateConfig) {
+    const albMgr = new AlbManager(this.clients.elbv2(config.region));
+    const info = await albMgr.inspectLoadBalancer(config.albArn);
+    const lb = info.loadBalancer;
+    const vpcId = lb.VpcId;
+    if (!vpcId) {
+      throw new ValidationError(`Shared ALB ${config.albArn} does not report a VPC ID.`);
+    }
+    const albSgIds = lb.SecurityGroups ?? [];
+    if (albSgIds.length === 0) {
+      throw new ValidationError(
+        `Shared ALB ${lb.LoadBalancerName} has no attached Security Groups.`,
+      );
+    }
+    const targetListener = info.listeners.find((l) => l.ListenerArn === config.listenerArn);
+    if (!targetListener) {
+      throw new ValidationError(
+        `Listener ${config.listenerArn} was not found on ALB ${lb.LoadBalancerName}.`,
+      );
+    }
+    const existingRules = info.rulesByListener[config.listenerArn] ?? [];
+    const suggestedRulePriority =
+      config.listenerRulePriority ?? suggestNextAvailablePriority(existingRules, 10);
+    return { albInfo: info, alb: lb, vpcId, albSgIds, suggestedRulePriority };
+  }
+
+  private async ensureEcrInternal(config: BlueGreenEc2TemplateConfig) {
+    const ecrMgr = new EcrManager(this.clients.ecr(config.region));
+    let repo = config.ecr.useExisting
+      ? await ecrMgr.getRepository(config.ecr.repositoryName)
+      : null;
+    if (!repo) {
+      repo = await ecrMgr.createRepository({
+        repositoryName: config.ecr.repositoryName,
+        scanOnPush: true,
+        imageTagMutability: config.ecr.imageTagMutability,
+        encryptionType: 'AES256',
+        keepLastTaggedCount: 30,
+        tags: { Application: config.appName, Environment: config.environment },
+      });
+    }
+    return repo;
+  }
+
+  private async ensureEc2SgInternal(
+    config: BlueGreenEc2TemplateConfig,
+    vpcId: string,
+    albSgIds: string[],
+    albName: string,
+  ): Promise<string> {
+    if (config.ec2.existingSecurityGroupId) return config.ec2.existingSecurityGroupId;
+    const sgMgr = new SecurityGroupManager(this.clients.ec2(config.region));
+    return sgMgr.createSecurityGroup({
+      groupName: `${config.appName}-${config.environment}-ec2-sg`,
+      description: `Isolated Blue/Green ports (${config.blueGreen.bluePort}, ${config.blueGreen.greenPort}) from ${albName}`,
+      vpcId,
+      ingressRules: albSgIds.flatMap((albSg) => [
+        {
+          protocol: 'tcp' as const,
+          fromPort: config.blueGreen.bluePort,
+          toPort: config.blueGreen.bluePort,
+          sourceSecurityGroupId: albSg,
+          description: `Blue slot from ${albName}`,
+        },
+        {
+          protocol: 'tcp' as const,
+          fromPort: config.blueGreen.greenPort,
+          toPort: config.blueGreen.greenPort,
+          sourceSecurityGroupId: albSg,
+          description: `Green slot from ${albName}`,
+        },
+      ]),
+      tags: { Application: config.appName, Environment: config.environment },
+    });
+  }
+
+  private async ensureEc2ProfileInternal(config: BlueGreenEc2TemplateConfig): Promise<string> {
+    let profile = config.ec2.existingInstanceProfileNameOrArn;
+    if (profile) return profile;
+    const iamMgr = new IamManager(this.clients.iam());
+    const roleName = `${config.appName}-${config.environment}-ec2-role`.slice(0, 64);
+    const existingRole = await iamMgr.getRole(roleName);
+    if (existingRole?.Arn) {
+      return roleName;
+    }
+    const createdRole = await iamMgr.createServiceRole({
+      roleName,
+      servicePrincipal: 'ec2.amazonaws.com',
+      description: `SSM + ECR pull role for ${config.appName}`,
+      managedPolicyArns: [
+        APPROVED_EC2_MANAGED_POLICIES[0]!.arn,
+        APPROVED_EC2_MANAGED_POLICIES[2]!.arn,
+      ],
+      createInstanceProfile: true,
+      tags: { Application: config.appName, Environment: config.environment },
+    });
+    profile = createdRole.instanceProfileArn ?? roleName;
+    return profile;
+  }
+
+  private async ensureEc2Internal(
+    config: BlueGreenEc2TemplateConfig,
+    sgId: string,
+    ec2Profile: string,
+  ): Promise<string> {
+    if (config.ec2.existingInstanceId) return config.ec2.existingInstanceId;
+    const ec2Mgr = new Ec2Manager(this.clients.ec2(config.region));
+    const launched = await ec2Mgr.launchInstances({
+      name: `${config.appName}-${config.environment}`,
+      environment: config.environment,
+      amiId: config.ec2.amiId,
+      instanceType: config.ec2.instanceType,
+      keyName: config.ec2.keyName,
+      minCount: 1,
+      maxCount: 1,
+      subnetId: config.ec2.subnetId,
+      associatePublicIpAddress: config.ec2.associatePublicIp,
+      securityGroupIds: [sgId],
+      iamInstanceProfileArnOrName: ec2Profile,
+      rootVolume: {
+        deviceName: '/dev/xvda',
+        sizeGb: config.ec2.rootVolumeSizeGb,
+        volumeType: 'gp3',
+        encrypted: true,
+        deleteOnTermination: true,
+      },
+      detailedMonitoring: config.environment === 'production',
+      userData: buildDockerSsmBootstrapUserData(config.ec2.osFamily),
+      tags: { Application: config.appName, Domain: config.domainName },
+    });
+    const instanceId = launched[0]?.InstanceId;
+    if (!instanceId) {
+      throw new Error('EC2 launch did not return an InstanceId.');
+    }
+    return instanceId;
+  }
+
+  private async ensureTargetGroupInternal(
+    config: BlueGreenEc2TemplateConfig,
+    vpcId: string,
+    slot: 'blue' | 'green',
+  ): Promise<{ name: string; arn: string }> {
+    const name = `${config.appName}-${slot}-tg`.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 32);
+    const existingArn =
+      slot === 'blue' ? config.blueGreen.existingBlueTgArn : config.blueGreen.existingGreenTgArn;
+    if (existingArn) {
+      return { name, arn: existingArn };
+    }
+    const tgMgr = new TargetGroupManager(this.clients.elbv2(config.region));
+    const port = slot === 'blue' ? config.blueGreen.bluePort : config.blueGreen.greenPort;
+    const tg = await tgMgr.createTargetGroup({
+      name,
+      vpcId,
+      port,
+      protocol: 'HTTP',
+      targetType: 'instance',
+      healthCheckPath: config.blueGreen.healthCheckPath,
+      tags: { Application: config.appName, Slot: slot },
+    });
+    return { name, arn: tg.TargetGroupArn! };
+  }
+
+  private async configureListenerRuleInternal(
+    config: BlueGreenEc2TemplateConfig,
+    blueTgArn: string,
+    greenTgArn: string,
+    rulePriority: number,
+  ): Promise<string> {
+    const albMgr = new AlbManager(this.clients.elbv2(config.region));
+    if (config.existingListenerRuleArn) {
+      const modified = await albMgr.modifyWeightedForwardListenerRule({
+        ruleArn: config.existingListenerRuleArn,
+        hostHeaders: [config.domainName],
+        blueTargetGroupArn: blueTgArn,
+        greenTargetGroupArn: greenTgArn,
+        blueWeight: 100,
+        greenWeight: 0,
+      });
+      return modified.RuleArn ?? config.existingListenerRuleArn;
+    }
+    const rule = await albMgr.addWeightedForwardListenerRule({
+      listenerArn: config.listenerArn,
+      priority: rulePriority,
+      hostHeaders: [config.domainName],
+      blueTargetGroupArn: blueTgArn,
+      greenTargetGroupArn: greenTgArn,
+      blueWeight: 100,
+      greenWeight: 0,
+    });
+    return rule.RuleArn!;
+  }
+
+  private async configureDnsInternal(
+    config: BlueGreenEc2TemplateConfig,
+    albDnsName?: string,
+    albCanonicalZoneId?: string,
+  ): Promise<string> {
+    let status = `External DNS: point ${config.domainName} CNAME/ALIAS -> ${albDnsName ?? 'ALB'}`;
+    if (config.route53HostedZoneId && albDnsName && albCanonicalZoneId) {
+      const r53Mgr = new Route53Manager(this.clients.route53());
+      const zones = await r53Mgr.listHostedZones();
+      const zone = zones.find((z) => z.Id === config.route53HostedZoneId);
+      if (zone?.Name && isZoneAuthoritativeForDomain(zone.Name, config.domainName)) {
+        await r53Mgr.upsertAlbAliasRecord({
+          hostedZoneId: zone.Id!,
+          hostedZoneName: zone.Name,
+          domainName: config.domainName,
+          albDnsName,
+          albCanonicalHostedZoneId: albCanonicalZoneId,
+        });
+        status = `Route 53 Alias A mapped: ${config.domainName} -> ${albDnsName}`;
+      }
+    }
+    return status;
+  }
+
+  private async createOidcAndSaveManifestInternal(
+    config: BlueGreenEc2TemplateConfig,
+    deps: {
+      albName?: string;
+      albDnsName?: string;
+      ecrRepoName: string;
+      ecrRepoArn?: string;
+      ecrRepoUri?: string;
+      sgId?: string;
+      ec2InstanceId: string;
+      blueTgArn: string;
+      blueTgName: string;
+      greenTgArn: string;
+      greenTgName: string;
+      listenerRuleArn: string;
+    },
+  ): Promise<string> {
+    const parsedRepo = parseGitHubRepoInput(config.github.repoUrlOrSlug);
+    let roleArn = config.github.existingAwsRoleArn ?? '';
+    if (config.github.createOidcRole || !roleArn) {
+      const ghRoleName = `${config.appName}-${config.environment}-github-deploy-role`.slice(0, 64);
+      roleArn = await createLeastPrivilegeGitHubDeployRole({
+        iam: this.clients.iam(),
+        accountId: config.accountId,
+        region: config.region,
+        roleName: ghRoleName,
+        owner: parsedRepo.owner,
+        repo: parsedRepo.repo,
+        ecrRepositoryName: deps.ecrRepoName,
+        ec2InstanceId: deps.ec2InstanceId,
+        blueTgArn: deps.blueTgArn,
+        greenTgArn: deps.greenTgArn,
+        listenerRuleArn: deps.listenerRuleArn,
+      });
+    }
+
+    const now = new Date().toISOString();
+    if (config.albArn) {
+      this.configManager.registerSharedResource({
+        resourceId: config.albArn,
+        arn: config.albArn,
+        type: 'alb',
+        name: deps.albName,
+        accountId: config.accountId,
+        region: config.region,
+        dependents: [`${config.environment}/${config.appName}`],
+        registeredAt: now,
+      });
+    }
+
+    const resources = [
+      {
+        id: deps.ec2InstanceId,
+        type: 'ec2' as const,
+        ownership: 'application-managed' as const,
+        shared: false,
+        region: config.region,
+      },
+      {
+        id: deps.ecrRepoName,
+        arn: deps.ecrRepoArn,
+        type: 'ecr' as const,
+        ownership: 'application-managed' as const,
+        shared: false,
+        region: config.region,
+      },
+      ...(deps.sgId
+        ? [
+            {
+              id: deps.sgId,
+              type: 'security-group' as const,
+              ownership: 'application-managed' as const,
+              shared: false,
+              region: config.region,
+            },
+          ]
+        : []),
+      {
+        id: deps.blueTgArn,
+        type: 'target-group' as const,
+        name: deps.blueTgName,
+        ownership: 'application-managed' as const,
+        shared: false,
+        region: config.region,
+      },
+      {
+        id: deps.greenTgArn,
+        type: 'target-group' as const,
+        name: deps.greenTgName,
+        ownership: 'application-managed' as const,
+        shared: false,
+        region: config.region,
+      },
+      {
+        id: deps.listenerRuleArn,
+        type: 'listener-rule' as const,
+        ownership: 'application-managed' as const,
+        shared: false,
+        region: config.region,
+      },
+      ...(config.albArn
+        ? [
+            {
+              id: config.albArn,
+              type: 'alb' as const,
+              name: deps.albName,
+              ownership: 'reused-external' as const,
+              shared: true,
+              region: config.region,
+            },
+          ]
+        : []),
+    ];
+
+    this.configManager.saveDeployment({
+      version: '1.0',
+      deploymentId: randomUUID(),
+      applicationName: config.appName,
+      environment: config.environment,
+      accountId: config.accountId,
+      region: config.region,
+      orchestrationMode: 'direct-sdk',
+      status: 'deployed',
+      createdAt: now,
+      updatedAt: now,
+      resources,
+      endpoints: {
+        albDnsName: deps.albDnsName,
+        domainUrl: `https://${config.domainName}`,
+        ecrRepositoryUri: deps.ecrRepoUri,
+      },
+      tags: {
+        Application: config.appName,
+        Environment: config.environment,
+        Template: config.templateId,
+      },
+    });
+    return roleArn;
+  }
+
+  public async provisionStep(
+    stepKey: BlueGreenStepKey,
+    config: BlueGreenEc2TemplateConfig,
+    prevState: BlueGreenStepState = {},
+    tracker?: StepTracker,
+  ): Promise<{
+    stepKey: BlueGreenStepKey;
+    message: string;
+    nextState: BlueGreenStepState;
+    result?: ProvisionedBlueGreenResult;
+  }> {
+    const nextState: BlueGreenStepState = { ...prevState };
+
+    const ensureAlbMetadata = async () => {
+      if (nextState.vpcId && nextState.albSgIds?.length) return;
+      const albMeta = await this.inspectSharedAlbInternal(config);
+      nextState.vpcId = albMeta.vpcId;
+      nextState.albSgIds = albMeta.albSgIds;
+      nextState.albName = albMeta.alb.LoadBalancerName;
+      nextState.albDnsName = albMeta.alb.DNSName;
+      nextState.albCanonicalHostedZoneId = albMeta.alb.CanonicalHostedZoneId;
+      nextState.suggestedRulePriority = albMeta.suggestedRulePriority;
+      nextState.existingRulesCount = (
+        albMeta.albInfo.rulesByListener[config.listenerArn] ?? []
+      ).length;
+    };
+
+    if (stepKey === 'inspect-alb') {
+      const albMeta = await runTracked(
+        tracker,
+        '1a. Inspect Shared ALB & Listener',
+        () => this.inspectSharedAlbInternal(config),
+        (r) => `ALB=${r.alb.LoadBalancerName ?? config.albArn}, VPC=${r.vpcId}`,
+      );
+      nextState.vpcId = albMeta.vpcId;
+      nextState.albSgIds = albMeta.albSgIds;
+      nextState.albName = albMeta.alb.LoadBalancerName;
+      nextState.albDnsName = albMeta.alb.DNSName;
+      nextState.albCanonicalHostedZoneId = albMeta.alb.CanonicalHostedZoneId;
+      nextState.suggestedRulePriority = albMeta.suggestedRulePriority;
+      nextState.existingRulesCount = (
+        albMeta.albInfo.rulesByListener[config.listenerArn] ?? []
+      ).length;
+      tracker?.completeJob(`Step 1a complete (${nextState.albName ?? config.albArn})`);
+      return {
+        stepKey,
+        message: `Inspected ALB ${nextState.albName ?? config.albArn} in VPC ${nextState.vpcId} (next priority ${nextState.suggestedRulePriority})`,
+        nextState,
+      };
+    }
+
+    if (stepKey === 'ecr') {
+      const repo = await runTracked(
+        tracker,
+        '1b. Provision / Reuse Dedicated ECR Repository',
+        () => this.ensureEcrInternal(config),
+        (r) => r.repositoryName ?? config.ecr.repositoryName,
+      );
+      nextState.ecrRepositoryName = repo.repositoryName ?? config.ecr.repositoryName;
+      nextState.ecrRepositoryUri = repo.repositoryUri ?? '';
+      tracker?.completeJob(`Step 1b complete (ECR=${nextState.ecrRepositoryName})`);
+      return {
+        stepKey,
+        message: `ECR repository ready: ${nextState.ecrRepositoryName}`,
+        nextState,
+      };
+    }
+
+    if (stepKey === 'sg-and-iam') {
+      await ensureAlbMetadata();
+      const sgId = await runTracked(
+        tracker,
+        '1c. Ensure Isolated EC2 Security Group & SSM/ECR IAM Profile',
+        async () => {
+          const sg = await this.ensureEc2SgInternal(
+            config,
+            nextState.vpcId!,
+            nextState.albSgIds!,
+            nextState.albName ?? config.albArn,
+          );
+          const profile = await this.ensureEc2ProfileInternal(config);
+          nextState.securityGroupId = sg;
+          nextState.ec2IamProfile = profile;
+          return { sg, profile };
+        },
+        (r) => `SG=${r.sg}, Profile=${r.profile}`,
+      );
+      tracker?.completeJob(`Step 1c complete (SG=${sgId.sg})`);
+      return {
+        stepKey,
+        message: `Security Group (${sgId.sg}) & Instance Profile (${sgId.profile}) ready.`,
+        nextState,
+      };
+    }
+
+    if (stepKey === 'ec2') {
+      const sgId = config.ec2.existingSecurityGroupId || nextState.securityGroupId || '';
+      const ec2Profile =
+        config.ec2.existingInstanceProfileNameOrArn || nextState.ec2IamProfile || '';
+      if (!config.ec2.existingInstanceId && (!sgId || !ec2Profile)) {
+        throw new ValidationError(
+          'Run Step 1c (Security Group & IAM Role) first, or select an existing Security Group and Instance Profile.',
+        );
+      }
+      const instanceId = await runTracked(
+        tracker,
+        '1d. Launch / Reuse Dedicated EC2 Docker + SSM Instance',
+        () => this.ensureEc2Internal(config, sgId, ec2Profile),
+        (id) => `EC2=${id}`,
+      );
+      nextState.ec2InstanceId = instanceId;
+      tracker?.completeJob(`Step 1d complete (EC2=${instanceId})`);
+      return {
+        stepKey,
+        message: `EC2 instance ready: ${instanceId}`,
+        nextState,
+      };
+    }
+
+    if (stepKey === 'target-groups') {
+      await ensureAlbMetadata();
+      const tgs = await runTracked(
+        tracker,
+        '1e. Ensure Blue & Green Target Groups',
+        async () => {
+          const blue = await this.ensureTargetGroupInternal(config, nextState.vpcId!, 'blue');
+          const green = await this.ensureTargetGroupInternal(config, nextState.vpcId!, 'green');
+          return { blue, green };
+        },
+        (r) => `Blue=${r.blue.name}, Green=${r.green.name}`,
+      );
+      nextState.blueTgArn = tgs.blue.arn;
+      nextState.blueTgName = tgs.blue.name;
+      nextState.greenTgArn = tgs.green.arn;
+      nextState.greenTgName = tgs.green.name;
+      tracker?.completeJob(`Step 1e complete (${tgs.blue.name}, ${tgs.green.name})`);
+      return {
+        stepKey,
+        message: `Blue (${tgs.blue.name}) & Green (${tgs.green.name}) Target Groups ready.`,
+        nextState,
+      };
+    }
+
+    if (stepKey === 'alb-rule-and-dns') {
+      await ensureAlbMetadata();
+      const blueTgArn = config.blueGreen.existingBlueTgArn || nextState.blueTgArn;
+      const greenTgArn = config.blueGreen.existingGreenTgArn || nextState.greenTgArn;
+      if (!blueTgArn || !greenTgArn) {
+        throw new ValidationError(
+          'Run Step 1e (Blue & Green Target Groups) first, or choose existing Blue and Green Target Groups.',
+        );
+      }
+      const rulePriority = nextState.suggestedRulePriority ?? config.listenerRulePriority ?? 10;
+      const out = await runTracked(
+        tracker,
+        '1f. Configure Weighted ALB Host-Header Rule & Route 53 DNS',
+        async () => {
+          const ruleArn = await this.configureListenerRuleInternal(
+            config,
+            blueTgArn,
+            greenTgArn,
+            rulePriority,
+          );
+          const dns = await this.configureDnsInternal(
+            config,
+            nextState.albDnsName,
+            nextState.albCanonicalHostedZoneId,
+          );
+          return { ruleArn, dns };
+        },
+        (r) => `Rule=${r.ruleArn}`,
+      );
+      nextState.blueTgArn = blueTgArn;
+      nextState.greenTgArn = greenTgArn;
+      nextState.listenerRuleArn = out.ruleArn;
+      nextState.listenerRulePriority = rulePriority;
+      nextState.dnsStatus = out.dns;
+      tracker?.completeJob(`Step 1f complete (Rule=${out.ruleArn})`);
+      return {
+        stepKey,
+        message: `ALB Listener Rule configured & DNS: ${out.dns}`,
+        nextState,
+      };
+    }
+
+    // stepKey === 'oidc-and-manifest'
+    await ensureAlbMetadata();
+    const ecrRepoName = nextState.ecrRepositoryName || config.ecr.repositoryName;
+    const ec2InstanceId = config.ec2.existingInstanceId || nextState.ec2InstanceId;
+    const blueTgArn = config.blueGreen.existingBlueTgArn || nextState.blueTgArn;
+    const greenTgArn = config.blueGreen.existingGreenTgArn || nextState.greenTgArn;
+    const listenerRuleArn = config.existingListenerRuleArn || nextState.listenerRuleArn;
+
+    if (!ec2InstanceId || !blueTgArn || !greenTgArn || !listenerRuleArn) {
+      throw new ValidationError(
+        'Missing prerequisite IDs for Step 1g (need EC2_INSTANCE_ID, BLUE_TG_ARN, GREEN_TG_ARN, and LISTENER_RULE_ARN from Steps 1d–1f or Card 5 overrides).',
+      );
+    }
+
+    const awsRoleArn = await runTracked(
+      tracker,
+      '1g. Create GitHub OIDC Deploy Role & Save Local Manifest',
+      () =>
+        this.createOidcAndSaveManifestInternal(config, {
+          albName: nextState.albName,
+          albDnsName: nextState.albDnsName,
+          ecrRepoName,
+          ecrRepoUri: nextState.ecrRepositoryUri,
+          sgId: config.ec2.existingSecurityGroupId || nextState.securityGroupId,
+          ec2InstanceId,
+          blueTgArn,
+          blueTgName:
+            nextState.blueTgName ??
+            `${config.appName}-blue-tg`.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 32),
+          greenTgArn,
+          greenTgName:
+            nextState.greenTgName ??
+            `${config.appName}-green-tg`.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 32),
+          listenerRuleArn,
+        }),
+      (arn) => `Role=${arn}`,
+    );
+
+    nextState.awsRoleArn = awsRoleArn;
+    tracker?.completeJob(`Step 1g complete (Role=${awsRoleArn})`);
+
+    const result: ProvisionedBlueGreenResult = {
+      appName: config.appName,
+      domainName: config.domainName,
+      region: config.region,
+      accountId: config.accountId,
+      ecrRepositoryName: ecrRepoName,
+      ecrRepositoryUri: nextState.ecrRepositoryUri ?? '',
+      ec2InstanceId,
+      securityGroupId: config.ec2.existingSecurityGroupId || nextState.securityGroupId || '',
+      ec2IamProfile: config.ec2.existingInstanceProfileNameOrArn || nextState.ec2IamProfile || '',
+      blueTargetGroupArn: blueTgArn,
+      greenTargetGroupArn: greenTgArn,
+      listenerRuleArn,
+      listenerRulePriority: nextState.listenerRulePriority ?? config.listenerRulePriority ?? 10,
+      awsRoleArn,
+      dnsStatus: nextState.dnsStatus ?? `Configured for ${config.domainName}`,
+      githubSecrets: {
+        AWS_ROLE_ARN: awsRoleArn,
+        AWS_REGION: config.region,
+        AWS_ACCOUNT_ID: config.accountId,
+        ECR_REPOSITORY: ecrRepoName,
+        EC2_INSTANCE_ID: ec2InstanceId,
+        BLUE_TG_ARN: blueTgArn,
+        GREEN_TG_ARN: greenTgArn,
+        LISTENER_RULE_ARN: listenerRuleArn,
+      },
+      githubVariables: {
+        APP_NAME: config.appName,
+        BLUE_PORT: String(config.blueGreen.bluePort),
+        GREEN_PORT: String(config.blueGreen.greenPort),
+        CONTAINER_PORT: String(config.blueGreen.containerPort),
+        HEALTH_PATH: config.blueGreen.healthCheckPath,
+      },
+    };
+
+    return {
+      stepKey,
+      message: `GitHub OIDC Role ready (${awsRoleArn}) and local deployment manifest saved. Proceed to Step 2.`,
+      nextState,
+      result,
+    };
+  }
+
+  public async validateDeployment(
+    input: {
+      region: string;
+      domainName?: string;
+      healthCheckPath?: string;
+      albArn?: string;
+      listenerArn?: string;
+      listenerRuleArn?: string;
+      ec2InstanceId?: string;
+      blueTgArn?: string;
+      greenTgArn?: string;
+      fetchImpl?: typeof fetch;
+    },
+    tracker?: StepTracker,
+  ): Promise<BlueGreenValidationReport> {
+    const checks: BlueGreenValidationCheck[] = [];
+    const ec2Mgr = new Ec2Manager(this.clients.ec2(input.region));
+    const tgMgr = new TargetGroupManager(this.clients.elbv2(input.region));
+    const albMgr = new AlbManager(this.clients.elbv2(input.region));
+
+    await runTracked(
+      tracker,
+      'Validate EC2 Instance & SSM Agent Online Status',
+      async () => {
+        if (!input.ec2InstanceId) {
+          checks.push({
+            id: 'ec2-ssm',
+            label: 'EC2 & SSM Agent',
+            status: 'warn',
+            detail: 'EC2_INSTANCE_ID not filled yet.',
+          });
+          return 'skipped (no EC2 ID)';
+        }
+        const instances = await ec2Mgr.listInstances().catch(() => []);
+        const inst = instances.find((i) => i.InstanceId === input.ec2InstanceId);
+        let ssmStatus = 'unknown';
+        try {
+          const ssmOut = await this.clients.ssm(input.region).send(
+            new DescribeInstanceInformationCommand({
+              Filters: [{ Key: 'InstanceIds', Values: [input.ec2InstanceId] }],
+            }),
+          );
+          ssmStatus = ssmOut.InstanceInformationList?.[0]?.PingStatus ?? 'Not Registered Yet';
+        } catch {
+          ssmStatus =
+            'SSM status check unavailable (check ssm:DescribeInstanceInformation permission)';
+        }
+        const instState = inst?.State?.Name;
+        const stateOk = instState === 'running';
+        const ssmOnline = ssmStatus === 'Online';
+        checks.push({
+          id: 'ec2-ssm',
+          label: 'EC2 & SSM Agent',
+          status: stateOk && ssmOnline ? 'pass' : stateOk ? 'warn' : 'fail',
+          detail: inst
+            ? `Instance ${inst.InstanceId} is ${instState ?? 'unknown'} (private ${inst.PrivateIpAddress ?? '-'}, SSM: ${ssmStatus})`
+            : `EC2 ${input.ec2InstanceId} not found in ${input.region}`,
+        });
+        return `${instState ?? 'missing'} / SSM=${ssmStatus}`;
+      },
+      (s) => s,
+    );
+
+    await runTracked(
+      tracker,
+      'Validate Blue & Green Target Group Health',
+      async () => {
+        const tgEntries: Array<{ slot: string; arn?: string }> = [
+          { slot: 'Blue', arn: input.blueTgArn },
+          { slot: 'Green', arn: input.greenTgArn },
+        ];
+        let summaryParts: string[] = [];
+        for (const item of tgEntries) {
+          if (!item.arn) {
+            checks.push({
+              id: `tg-${item.slot.toLowerCase()}`,
+              label: `${item.slot} Target Group`,
+              status: 'warn',
+              detail: `${item.slot.toUpperCase()}_TG_ARN not filled yet.`,
+            });
+            continue;
+          }
+          const health = await tgMgr.inspectTargetHealth(item.arn).catch(() => []);
+          const healthy = health.filter((t) => t.TargetHealth?.State === 'healthy').length;
+          checks.push({
+            id: `tg-${item.slot.toLowerCase()}`,
+            label: `${item.slot} Target Group`,
+            status: healthy > 0 ? 'pass' : health.length > 0 ? 'warn' : 'warn',
+            detail:
+              health.length === 0
+                ? '0 targets registered yet (expected before first deploy.yml run or host deploy).'
+                : `${healthy}/${health.length} target(s) healthy (${health.map((h) => `${h.Target?.Id ?? '?'}:${h.Target?.Port ?? '?'}=${h.TargetHealth?.State ?? 'unknown'}`).join(', ')})`,
+          });
+          summaryParts.push(`${item.slot}:${healthy}/${health.length}`);
+        }
+        return summaryParts.join(', ') || 'none checked';
+      },
+      (s) => s,
+    );
+
+    await runTracked(
+      tracker,
+      'Validate Shared ALB Host-Header Listener Rule',
+      async () => {
+        if (!input.albArn) {
+          checks.push({
+            id: 'alb-rule',
+            label: 'ALB Listener Rule',
+            status: 'warn',
+            detail: 'Select a Shared ALB to inspect listener rule routing.',
+          });
+          return 'no ALB selected';
+        }
+        const info = await albMgr.inspectLoadBalancer(input.albArn);
+        const allRules = Object.values(info.rulesByListener).flat();
+        const rule = input.listenerRuleArn
+          ? allRules.find((r) => r.RuleArn === input.listenerRuleArn)
+          : undefined;
+        const hosts = (rule?.Conditions ?? []).flatMap((c) => c.HostHeaderConfig?.Values ?? []);
+        const ruleOk = Boolean(rule && (!input.domainName || hosts.includes(input.domainName)));
+        checks.push({
+          id: 'alb-rule',
+          label: 'ALB Listener Rule',
+          status: rule ? (ruleOk ? 'pass' : 'warn') : 'fail',
+          detail: rule
+            ? `Priority ${rule.Priority ?? '?'} active for host(s): ${hosts.join(', ') || '(any)'}`
+            : `Listener rule ${input.listenerRuleArn ?? '(none)'} not found on ALB ${info.loadBalancer.LoadBalancerName}`,
+        });
+        return ruleOk ? 'rule active' : 'rule check needs attention';
+      },
+      (s) => s,
+    );
+
+    await runTracked(
+      tracker,
+      'Probe Live Domain Health Endpoint',
+      async () => {
+        if (!input.domainName) {
+          checks.push({
+            id: 'http-health',
+            label: 'Live HTTP Health Probe',
+            status: 'warn',
+            detail: 'Domain / Host Header is empty.',
+          });
+          return 'skipped';
+        }
+        const path = input.healthCheckPath?.startsWith('/')
+          ? input.healthCheckPath
+          : `/${input.healthCheckPath ?? 'health'}`;
+        const url = `https://${input.domainName.replace(/^https?:\/\//i, '')}${path}`;
+        const doFetch = input.fetchImpl ?? fetch;
+        try {
+          const res = await doFetch(url, { signal: AbortSignal.timeout(5000) });
+          const ok = res.status >= 200 && res.status < 400;
+          checks.push({
+            id: 'http-health',
+            label: 'Live HTTP Health Probe',
+            status: ok ? 'pass' : 'warn',
+            detail: `${url} responded HTTP ${res.status}`,
+          });
+          return `HTTP ${res.status}`;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          checks.push({
+            id: 'http-health',
+            label: 'Live HTTP Health Probe',
+            status: 'warn',
+            detail: `${url} unreachable from local host (${msg}). Normal before DNS propagation or first CI/CD deploy.`,
+          });
+          return 'unreachable';
+        }
+      },
+      (s) => s,
+    );
+
+    const failed = checks.filter((c) => c.status === 'fail').length;
+    const passed = checks.filter((c) => c.status === 'pass').length;
+    const warned = checks.filter((c) => c.status === 'warn').length;
+    const summary = `${passed} passed, ${warned} warning(s), ${failed} failed`;
+    tracker?.completeJob(`Validation complete: ${summary}`);
+    return {
+      ok: failed === 0,
+      summary,
+      checks,
+    };
+  }
+
   public async provision(
     config: BlueGreenEc2TemplateConfig,
     tracker?: StepTracker,
   ): Promise<ProvisionedBlueGreenResult> {
     const region = config.region;
-    const albMgr = new AlbManager(this.clients.elbv2(region));
-    const tgMgr = new TargetGroupManager(this.clients.elbv2(region));
-    const ecrMgr = new EcrManager(this.clients.ecr(region));
-    const ec2Mgr = new Ec2Manager(this.clients.ec2(region));
-    const sgMgr = new SecurityGroupManager(this.clients.ec2(region));
-    const iamMgr = new IamManager(this.clients.iam());
-    const r53Mgr = new Route53Manager(this.clients.route53());
-
     // 1. Inspect shared ALB (e.g. shared-app-lb)
-    const { albInfo, alb, vpcId, albSgIds } = await runTracked(
+    const { albInfo, alb, vpcId, albSgIds, suggestedRulePriority } = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[0]!,
-      async () => {
-        const info = await albMgr.inspectLoadBalancer(config.albArn);
-        const lb = info.loadBalancer;
-        const vId = lb.VpcId;
-        if (!vId) {
-          throw new ValidationError(`Shared ALB ${config.albArn} does not report a VPC ID.`);
-        }
-        const sgIds = lb.SecurityGroups ?? [];
-        if (sgIds.length === 0) {
-          throw new ValidationError(
-            `Shared ALB ${lb.LoadBalancerName} has no attached Security Groups.`,
-          );
-        }
-        const targetListener = info.listeners.find((l) => l.ListenerArn === config.listenerArn);
-        if (!targetListener) {
-          throw new ValidationError(
-            `Listener ${config.listenerArn} was not found on ALB ${lb.LoadBalancerName}.`,
-          );
-        }
-        return { albInfo: info, alb: lb, vpcId: vId, albSgIds: sgIds };
-      },
+      () => this.inspectSharedAlbInternal(config),
       (res) => `ALB=${res.alb.LoadBalancerName ?? config.albArn}, VPC=${res.vpcId}`,
     );
 
@@ -582,22 +1454,7 @@ export class BlueGreenEc2Orchestrator {
     const ecrRepo = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[1]!,
-      async () => {
-        let repo = config.ecr.useExisting
-          ? await ecrMgr.getRepository(config.ecr.repositoryName)
-          : null;
-        if (!repo) {
-          repo = await ecrMgr.createRepository({
-            repositoryName: config.ecr.repositoryName,
-            scanOnPush: true,
-            imageTagMutability: config.ecr.imageTagMutability,
-            encryptionType: 'AES256',
-            keepLastTaggedCount: 30,
-            tags: { Application: config.appName, Environment: config.environment },
-          });
-        }
-        return repo;
-      },
+      () => this.ensureEcrInternal(config),
       (repo) => repo.repositoryName ?? config.ecr.repositoryName,
     );
 
@@ -605,30 +1462,8 @@ export class BlueGreenEc2Orchestrator {
     const sgId = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[2]!,
-      async () =>
-        config.ec2.existingSecurityGroupId ||
-        (await sgMgr.createSecurityGroup({
-          groupName: `${config.appName}-${config.environment}-ec2-sg`,
-          description: `Isolated Blue/Green ports (${config.blueGreen.bluePort}, ${config.blueGreen.greenPort}) from ${alb.LoadBalancerName}`,
-          vpcId,
-          ingressRules: albSgIds.flatMap((albSg) => [
-            {
-              protocol: 'tcp' as const,
-              fromPort: config.blueGreen.bluePort,
-              toPort: config.blueGreen.bluePort,
-              sourceSecurityGroupId: albSg,
-              description: `Blue slot from ${alb.LoadBalancerName}`,
-            },
-            {
-              protocol: 'tcp' as const,
-              fromPort: config.blueGreen.greenPort,
-              toPort: config.blueGreen.greenPort,
-              sourceSecurityGroupId: albSg,
-              description: `Green slot from ${alb.LoadBalancerName}`,
-            },
-          ]),
-          tags: { Application: config.appName, Environment: config.environment },
-        })),
+      () =>
+        this.ensureEc2SgInternal(config, vpcId, albSgIds, alb.LoadBalancerName ?? config.albArn),
       (id) => `SG=${id}`,
     );
 
@@ -636,30 +1471,7 @@ export class BlueGreenEc2Orchestrator {
     const ec2Profile = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[3]!,
-      async () => {
-        let profile = config.ec2.existingInstanceProfileNameOrArn;
-        if (!profile) {
-          const roleName = `${config.appName}-${config.environment}-ec2-role`.slice(0, 64);
-          const existingRole = await iamMgr.getRole(roleName);
-          if (existingRole?.Arn) {
-            profile = roleName;
-          } else {
-            const createdRole = await iamMgr.createServiceRole({
-              roleName,
-              servicePrincipal: 'ec2.amazonaws.com',
-              description: `SSM + ECR pull role for ${config.appName}`,
-              managedPolicyArns: [
-                APPROVED_EC2_MANAGED_POLICIES[0]!.arn,
-                APPROVED_EC2_MANAGED_POLICIES[2]!.arn,
-              ],
-              createInstanceProfile: true,
-              tags: { Application: config.appName, Environment: config.environment },
-            });
-            profile = createdRole.instanceProfileArn ?? roleName;
-          }
-        }
-        return profile;
-      },
+      () => this.ensureEc2ProfileInternal(config),
       (p) => p,
     );
 
@@ -667,115 +1479,42 @@ export class BlueGreenEc2Orchestrator {
     const ec2InstanceId = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[4]!,
-      async () => {
-        let instanceId = config.ec2.existingInstanceId;
-        if (!instanceId) {
-          const launched = await ec2Mgr.launchInstances({
-            name: `${config.appName}-${config.environment}`,
-            environment: config.environment,
-            amiId: config.ec2.amiId,
-            instanceType: config.ec2.instanceType,
-            keyName: config.ec2.keyName,
-            minCount: 1,
-            maxCount: 1,
-            subnetId: config.ec2.subnetId,
-            associatePublicIpAddress: config.ec2.associatePublicIp,
-            securityGroupIds: [sgId],
-            iamInstanceProfileArnOrName: ec2Profile,
-            rootVolume: {
-              deviceName: '/dev/xvda',
-              sizeGb: config.ec2.rootVolumeSizeGb,
-              volumeType: 'gp3',
-              encrypted: true,
-              deleteOnTermination: true,
-            },
-            detailedMonitoring: config.environment === 'production',
-            userData: buildDockerSsmBootstrapUserData(config.ec2.osFamily),
-            tags: { Application: config.appName, Domain: config.domainName },
-          });
-          instanceId = launched[0]?.InstanceId;
-          if (!instanceId) {
-            throw new Error('EC2 launch did not return an InstanceId.');
-          }
-        }
-        return instanceId;
-      },
+      () => this.ensureEc2Internal(config, sgId, ec2Profile),
       (id) => `EC2=${id}`,
     );
 
     // 6. Dedicated Blue Target Group
-    const blueTgName = `${config.appName}-blue-tg`.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 32);
-    const blueTgArn = await runTracked(
+    const blueTg = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[5]!,
-      async () =>
-        config.blueGreen.existingBlueTgArn ||
-        (
-          await tgMgr.createTargetGroup({
-            name: blueTgName,
-            vpcId,
-            port: config.blueGreen.bluePort,
-            protocol: 'HTTP',
-            targetType: 'instance',
-            healthCheckPath: config.blueGreen.healthCheckPath,
-            tags: { Application: config.appName, Slot: 'blue' },
-          })
-        ).TargetGroupArn!,
-      (arn) => arn,
+      () => this.ensureTargetGroupInternal(config, vpcId, 'blue'),
+      (tg) => tg.arn,
     );
+    const blueTgName = blueTg.name;
+    const blueTgArn = blueTg.arn;
 
     // 7. Dedicated Green Target Group
-    const greenTgName = `${config.appName}-green-tg`.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 32);
-    const greenTgArn = await runTracked(
+    const greenTg = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[6]!,
-      async () =>
-        config.blueGreen.existingGreenTgArn ||
-        (
-          await tgMgr.createTargetGroup({
-            name: greenTgName,
-            vpcId,
-            port: config.blueGreen.greenPort,
-            protocol: 'HTTP',
-            targetType: 'instance',
-            healthCheckPath: config.blueGreen.healthCheckPath,
-            tags: { Application: config.appName, Slot: 'green' },
-          })
-        ).TargetGroupArn!,
-      (arn) => arn,
+      () => this.ensureTargetGroupInternal(config, vpcId, 'green'),
+      (tg) => tg.arn,
     );
+    const greenTgName = greenTg.name;
+    const greenTgArn = greenTg.arn;
 
-    // 8. Weighted Forward Listener Rule on shared ALB (Blue=100, Green=0 initially so deploy.yml slot detection works!)
-    const existingRules = albInfo.rulesByListener[config.listenerArn] ?? [];
+    // 8. Weighted Forward Listener Rule on shared ALB (Blue=100, Green=0 initially)
     const rulePriority =
-      config.listenerRulePriority ?? suggestNextAvailablePriority(existingRules, 10);
+      config.listenerRulePriority ??
+      suggestNextAvailablePriority(
+        albInfo.rulesByListener[config.listenerArn] ?? [],
+        suggestedRulePriority,
+      );
 
     const listenerRuleArn = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[7]!,
-      async () => {
-        if (config.existingListenerRuleArn) {
-          const modified = await albMgr.modifyWeightedForwardListenerRule({
-            ruleArn: config.existingListenerRuleArn,
-            hostHeaders: [config.domainName],
-            blueTargetGroupArn: blueTgArn,
-            greenTargetGroupArn: greenTgArn,
-            blueWeight: 100,
-            greenWeight: 0,
-          });
-          return modified.RuleArn ?? config.existingListenerRuleArn;
-        }
-        const rule = await albMgr.addWeightedForwardListenerRule({
-          listenerArn: config.listenerArn,
-          priority: rulePriority,
-          hostHeaders: [config.domainName],
-          blueTargetGroupArn: blueTgArn,
-          greenTargetGroupArn: greenTgArn,
-          blueWeight: 100,
-          greenWeight: 0,
-        });
-        return rule.RuleArn!;
-      },
+      () => this.configureListenerRuleInternal(config, blueTgArn, greenTgArn, rulePriority),
       (arn) => `Rule=${arn} (host=${config.domainName})`,
     );
 
@@ -783,151 +1522,35 @@ export class BlueGreenEc2Orchestrator {
     const dnsStatus = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[8]!,
-      async () => {
-        let status = `External DNS: point ${config.domainName} CNAME/ALIAS -> ${alb.DNSName}`;
-        if (config.route53HostedZoneId && alb.DNSName && alb.CanonicalHostedZoneId) {
-          const zones = await r53Mgr.listHostedZones();
-          const zone = zones.find((z) => z.Id === config.route53HostedZoneId);
-          if (zone?.Name && isZoneAuthoritativeForDomain(zone.Name, config.domainName)) {
-            await r53Mgr.upsertAlbAliasRecord({
-              hostedZoneId: zone.Id!,
-              hostedZoneName: zone.Name,
-              domainName: config.domainName,
-              albDnsName: alb.DNSName,
-              albCanonicalHostedZoneId: alb.CanonicalHostedZoneId,
-            });
-            status = `Route 53 Alias A mapped: ${config.domainName} -> ${alb.DNSName}`;
-          }
-        }
-        return status;
-      },
+      () => this.configureDnsInternal(config, alb.DNSName, alb.CanonicalHostedZoneId),
       (s) => s,
     );
 
     // 10. GitHub OIDC IAM Role & Local Manifest
-    const parsedRepo = parseGitHubRepoInput(config.github.repoUrlOrSlug);
+    const ecrRepoName = ecrRepo.repositoryName ?? config.ecr.repositoryName;
     const awsRoleArn = await runTracked(
       tracker,
       BLUEGREEN_PROVISION_STEPS[9]!,
-      async () => {
-        let roleArn = config.github.existingAwsRoleArn ?? '';
-        if (config.github.createOidcRole || !roleArn) {
-          const ghRoleName = `${config.appName}-${config.environment}-github-deploy-role`.slice(
-            0,
-            64,
-          );
-          roleArn = await createLeastPrivilegeGitHubDeployRole({
-            iam: this.clients.iam(),
-            accountId: config.accountId,
-            region,
-            roleName: ghRoleName,
-            owner: parsedRepo.owner,
-            repo: parsedRepo.repo,
-            ecrRepositoryName: ecrRepo.repositoryName ?? config.ecr.repositoryName,
-            ec2InstanceId,
-            blueTgArn,
-            greenTgArn,
-            listenerRuleArn,
-          });
-        }
-
-        const now = new Date().toISOString();
-        this.configManager.registerSharedResource({
-          resourceId: config.albArn,
-          arn: config.albArn,
-          type: 'alb',
-          name: alb.LoadBalancerName,
-          accountId: config.accountId,
-          region,
-          dependents: [`${config.environment}/${config.appName}`],
-          registeredAt: now,
-        });
-
-        this.configManager.saveDeployment({
-          version: '1.0',
-          deploymentId: randomUUID(),
-          applicationName: config.appName,
-          environment: config.environment,
-          accountId: config.accountId,
-          region,
-          orchestrationMode: 'direct-sdk',
-          status: 'deployed',
-          createdAt: now,
-          updatedAt: now,
-          resources: [
-            {
-              id: ec2InstanceId,
-              type: 'ec2',
-              ownership: 'application-managed',
-              shared: false,
-              region,
-            },
-            {
-              id: ecrRepo.repositoryName ?? config.ecr.repositoryName,
-              arn: ecrRepo.repositoryArn,
-              type: 'ecr',
-              ownership: 'application-managed',
-              shared: false,
-              region,
-            },
-            {
-              id: sgId,
-              type: 'security-group',
-              ownership: 'application-managed',
-              shared: false,
-              region,
-            },
-            {
-              id: blueTgArn,
-              type: 'target-group',
-              name: blueTgName,
-              ownership: 'application-managed',
-              shared: false,
-              region,
-            },
-            {
-              id: greenTgArn,
-              type: 'target-group',
-              name: greenTgName,
-              ownership: 'application-managed',
-              shared: false,
-              region,
-            },
-            {
-              id: listenerRuleArn,
-              type: 'listener-rule',
-              ownership: 'application-managed',
-              shared: false,
-              region,
-            },
-            {
-              id: config.albArn,
-              type: 'alb',
-              name: alb.LoadBalancerName,
-              ownership: 'reused-external',
-              shared: true,
-              region,
-            },
-          ],
-          endpoints: {
-            albDnsName: alb.DNSName,
-            domainUrl: `https://${config.domainName}`,
-            ecrRepositoryUri: ecrRepo.repositoryUri,
-          },
-          tags: {
-            Application: config.appName,
-            Environment: config.environment,
-            Template: config.templateId,
-          },
-        });
-        return roleArn;
-      },
+      () =>
+        this.createOidcAndSaveManifestInternal(config, {
+          albName: alb.LoadBalancerName,
+          albDnsName: alb.DNSName,
+          ecrRepoName,
+          ecrRepoArn: ecrRepo.repositoryArn,
+          ecrRepoUri: ecrRepo.repositoryUri,
+          sgId,
+          ec2InstanceId,
+          blueTgArn,
+          blueTgName,
+          greenTgArn,
+          greenTgName,
+          listenerRuleArn,
+        }),
       (arn) => `Role=${arn}`,
     );
 
     tracker?.completeJob(`Provisioned Blue/Green stack for ${config.appName}`);
 
-    const ecrRepoName = ecrRepo.repositoryName ?? config.ecr.repositoryName;
     return {
       appName: config.appName,
       domainName: config.domainName,

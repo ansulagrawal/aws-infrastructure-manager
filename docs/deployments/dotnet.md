@@ -53,6 +53,13 @@ Internet
 9. **Configure Optional Route 53 Alias DNS Record** — upserts Alias `A` record or returns external DNS CNAME instructions.
 10. **Create GitHub OIDC Deploy Role & Save Manifest** — creates/updates the OIDC role, registers shared ALB dependency, and saves the local deployment manifest.
 
+### One-by-One Step Mode & Step 4 Validation
+
+Inside the **`Blue/Green EC2 + GitHub`** UI tab, you can either click **`Run All Step 1 AWS Resources (1a–1g)`** or run each stage **one by one** using **`Run Next Incomplete Step`** or individual **`Run Step`** buttons (`POST /api/bluegreen/provision-step`):
+
+- **`1a. ALB & Listener`** (`inspect-alb`) → **`1b. ECR Repo`** (`ecr`) → **`1c. SG & IAM Role`** (`sg-and-iam`) → **`1d. EC2 Host`** (`ec2`) → **`1e. Blue/Green TGs`** (`target-groups`) → **`1f. ALB Rule & DNS`** (`alb-rule-and-dns`) → **`1g. OIDC & Manifest`** (`oidc-and-manifest`)
+- Each completed step auto-fills Card 5 (`AWS_ROLE_ARN`, `ECR_REPOSITORY`, `EC2_INSTANCE_ID`, `BLUE_TG_ARN`, `GREEN_TG_ARN`, `LISTENER_RULE_ARN`) and unlocks **Step 2 (GitHub Secrets + Optional Extra `KEY=VALUE` Secrets)** → **Step 3 (`setup -> main` Branch Merge)** → **Step 4 (`POST /api/bluegreen/validate` checking EC2 + SSM Online, Target Group Health, ALB Rule, GitHub repo, and HTTPS `/health`)**.
+
 ---
 
 ## 3. IAM Roles & Permissions Required
