@@ -134,9 +134,8 @@ Initialized with strict `0700` directory permissions and `0600` file permissions
 
 ## 5. Runtime Networking Note (Bun & `MaxListenersExceededWarning`)
 
-All AWS SDK v3 clients share `sharedAwsHttpsAgent` from [src/aws/clients/http-agent.ts](../src/aws/clients/http-agent.ts), configured with:
+All AWS SDK v3 clients share non-keepalive agents (`sharedAwsHttpAgent` and `sharedAwsHttpsAgent`) from [src/aws/clients/http-agent.ts](../src/aws/clients/http-agent.ts):
 
-- `keepAlive: false`
-- `maxSockets: 50`
-
-Disabling HTTP keep-alive socket pooling on the shared agent prevents Bun's `node:https` `TLSSocket` pool from accumulating `>10` `'end'` listeners (`MaxListenersExceededWarning`) during high-concurrency discovery scans (`collectLiveInfrastructureOverview`, `/api/bluegreen/bootstrap`, etc.).
+- `keepAlive: false`, `maxSockets: 50`, and `maxCachedSessions: 0` on `sharedAwsHttpsAgent`
+- `http.globalAgent` and `https.globalAgent` also disable `keepAlive` (`false`) so nested AWS SDK credential/role helpers cannot fall back to Bun's keep-alive pool
+- `setMaxListeners(50)` applied on both agents and constructed TLS sockets (`createConnection`), preventing Bun `TLSSocket` `MaxListenersExceededWarning` during concurrent tab switches and discovery scans (`collectLiveInfrastructureOverview`, `/api/bluegreen/bootstrap`, etc.)

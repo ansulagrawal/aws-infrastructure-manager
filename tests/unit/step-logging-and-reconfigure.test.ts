@@ -1,10 +1,13 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsClientFactory } from '../../src/aws/clients/client-factory.js';
 import {
   getAwsRequestHandlerConfig,
+  sharedAwsHttpAgent,
   sharedAwsHttpsAgent,
 } from '../../src/aws/clients/http-agent.js';
 import { BlueprintManager } from '../../src/config/blueprint-manager.js';
@@ -432,16 +435,28 @@ describe('Step Complete/Total Logging, Live Server Logs & Anytime Reconfiguratio
     }
   });
 
-  it('uses shared non-keepalive HTTPS agent for AWS SDK clients to prevent TLSSocket MaxListeners warnings', async () => {
+  it('uses shared non-keepalive HTTP/HTTPS agents and hardens globalAgent to prevent TLSSocket MaxListeners warnings', async () => {
+    expect((sharedAwsHttpAgent as unknown as { keepAlive: boolean }).keepAlive).toBe(false);
     expect((sharedAwsHttpsAgent as unknown as { keepAlive: boolean }).keepAlive).toBe(false);
+    expect((http.globalAgent as unknown as { keepAlive: boolean }).keepAlive).toBe(false);
+    expect((https.globalAgent as unknown as { keepAlive: boolean }).keepAlive).toBe(false);
+    expect(getAwsRequestHandlerConfig().httpAgent).toBe(sharedAwsHttpAgent);
     expect(getAwsRequestHandlerConfig().httpsAgent).toBe(sharedAwsHttpsAgent);
 
     const clients = new AwsClientFactory(session);
     const sts = clients.sts();
     const handler = sts.config.requestHandler as {
-      configProvider?: Promise<{ httpsAgent?: unknown }>;
+      configProvider?: Promise<{
+        httpAgent?: unknown;
+        httpAgentProvider?: () => Promise<unknown>;
+        httpsAgent?: unknown;
+      }>;
     };
     const resolved = await handler.configProvider;
+    const resolvedHttpAgent = resolved?.httpAgent ?? (await resolved?.httpAgentProvider?.());
+    expect(resolvedHttpAgent).toBe(sharedAwsHttpAgent);
     expect(resolved?.httpsAgent).toBe(sharedAwsHttpsAgent);
+    expect(sharedAwsHttpsAgent.getMaxListeners()).toBe(50);
+    expect(https.globalAgent.getMaxListeners()).toBe(50);
   });
 });

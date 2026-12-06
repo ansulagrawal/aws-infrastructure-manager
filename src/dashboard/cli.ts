@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import chalk from 'chalk';
 import { AwsClientFactory } from '../aws/clients/client-factory.js';
-import { sharedAwsHttpsAgent } from '../aws/clients/http-agent.js';
+import { destroySharedHttpAgents } from '../aws/clients/http-agent.js';
 import { runAuthenticationWizard } from '../cli/auth-wizard.js';
 import { BlueprintManager } from '../config/blueprint-manager.js';
 import { ConfigManager } from '../config/config-manager.js';
@@ -90,7 +90,7 @@ async function main(): Promise<void> {
   console.log(chalk.dim('  Bound strictly to 127.0.0.1. Press Ctrl+C to stop.\n'));
 
   const shutdown = async () => {
-    sharedAwsHttpsAgent.destroy();
+    destroySharedHttpAgents();
     await handle.stop().catch(() => {});
     process.exit(0);
   };
