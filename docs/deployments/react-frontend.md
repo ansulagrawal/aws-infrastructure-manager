@@ -124,9 +124,11 @@ From **React S3 + CloudFront + GH** in the Web UI (`POST /api/github/configure`)
 
 | Operation | UI Control | Endpoint |
 | --- | --- | --- |
-| Load S3 buckets, CloudFront dists, `us-east-1` ACM certs, Route 53 zones, GitHub status, presets | **Refresh** / tab open | `GET /api/react-frontend/bootstrap` |
+| Load S3 buckets, CloudFront dists, `us-east-1` ACM certs, Route 53 zones, one-by-one steps, GitHub status, presets | **Refresh** / tab open | `GET /api/react-frontend/bootstrap` |
 | Save reusable `.frontend.yaml` preset | **Save Template** | `POST /api/react-frontend/templates` |
-| Run 6-step S3 + OAC + CloudFront + OIDC provisioning | **Provision React Frontend** | `POST /api/react-frontend/provision` |
+| Run full 6-step S3 + OAC + CloudFront + OIDC provisioning | **Run All Step 1 S3 + CloudFront (1a–1f)** | `POST /api/react-frontend/provision` |
+| Run one-by-one step (`s3`, `acm-cert`, `cloudfront`, `s3-policy`, `route53-dns`, `oidc-and-manifest`) | **Run Next Incomplete Step / Run 1a..1f** | `POST /api/react-frontend/provision-step` |
+| Validate private S3 OAC policy, CloudFront deployment status, `us-east-1` ACM cert, GitHub reachability, and HTTPS | **Step 4: Validate Live Frontend** | `POST /api/react-frontend/validate` |
 | Attach custom domain, swap `us-east-1` ACM cert, toggle SPA fallback, or upsert Route 53 Alias later (3 steps) | **Update Domain / ACM / SPA Fallback** | `POST /api/react-frontend/update-distribution` |
 | Invalidate CDN cache on demand | **Serverless & Ops -> CloudFront** (`POST /api/cloudfront/invalidate`) | `POST /api/cloudfront/invalidate` |
 | Push GitHub secrets & variables | **Configure GitHub Secrets** | `POST /api/github/configure` |

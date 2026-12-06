@@ -982,6 +982,8 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
   const query = overrideRegion ? '?region=' + encodeURIComponent(overrideRegion) : '';
   const boot = await api('/api/react-frontend/bootstrap' + query);
   window._rfBoot = boot;
+  window._rfStepState = {};
+  window._rfStepStatus = {};
   if (boot.organization) state.org = boot.organization;
   const rfOrg = boot.organization || state.org || {};
 
@@ -1017,7 +1019,7 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
 
   main.innerHTML =
     '<div class="card"><h3><span>React Frontend S3 + CloudFront (OAC) + Optional Domain & GitHub CI/CD</span>' + ghPill + '</h3>' +
-      '<p class="muted">Matched to <code>frontend/react/.github/workflows/deploy.yml</code>. Provisions a private S3 bucket, CloudFront Distribution with Origin Access Control (OAC), optional custom domain + <code>us-east-1</code> ACM certificate (or default CloudFront cert), GitHub OIDC role, secrets/variables, and branch merge.</p>' +
+      '<p class="muted">Deploy either <strong>One-by-One (Step 1a → 1f → Step 2 Secrets → Step 3 Merge → Step 4 Validate)</strong> or <strong>All Step 1 at Once</strong>. Every setting stays editable &amp; reconfigurable anytime.</p>' +
       '<div class="form-grid">' +
         '<div class="field"><label>Select Frontend Template</label><select id="rf-preset" onchange="applyRfPreset()">' + presets.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('') + '</select></div>' +
         '<div class="field"><label>App Name</label><input id="rf-app" /></div>' +
@@ -1026,8 +1028,17 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
       '</div>' +
     '</div>' +
 
+    '<div class="card"><h3><span>Guided Frontend Stepper (One-by-One or Run All)</span><span id="rf-readiness-pill" class="badge warn-b">Step 1 Pending</span></h3>' +
+      '<div id="rf-stepper-bar" class="form-grid"></div>' +
+      '<div class="row-actions" style="margin-top:10px;">' +
+        '<button class="primary" onclick="runNextRfStepUi()">Run Next Incomplete Step (One-by-One)</button>' +
+        '<button onclick="provisionRfAwsUi()">Run All Step 1 S3 + CloudFront (1a–1f)</button>' +
+        '<button onclick="validateRfDeploymentUi()">Step 4: Validate Live Frontend &amp; OAC</button>' +
+      '</div>' +
+    '</div>' +
+
     '<div class="grid-2">' +
-      '<div class="card"><h3>1. Private S3 Bucket & CloudFront (OAC)</h3>' +
+      '<div class="card"><h3><span>1. Private S3 Bucket & CloudFront (OAC)</span><span class="row-actions"><button onclick="runRfSingleStepUi(\\'s3\\')">1a: S3</button><button onclick="runRfSingleStepUi(\\'cloudfront\\')">1c: CF</button><button onclick="runRfSingleStepUi(\\'s3-policy\\')">1d: OAC Policy</button></span></h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>S3 Bucket Mode</label><select id="rf-s3-mode" onchange="onRfS3ModeChange()"><option value="new">Create New Private S3 Bucket (OAC)</option>' + boot.s3Buckets.map((b) => '<option value="reuse:' + esc(b.name) + '">Reuse: ' + esc(b.name + ' (' + b.region + ')') + '</option>').join('') + '</select></div>' +
           '<div class="field"><label>S3 Bucket Name (secrets.AWS_S3_BUCKET)</label><input id="rf-s3-name" /></div>' +
@@ -1037,7 +1048,7 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
         '</div>' +
       '</div>' +
 
-      '<div class="card"><h3>2. Optional Custom Domain & Certificate (us-east-1 ACM)</h3>' +
+      '<div class="card"><h3><span>2. Optional Custom Domain & Certificate (us-east-1 ACM)</span><span class="row-actions"><button onclick="runRfSingleStepUi(\\'acm-cert\\')">1b: ACM</button><button onclick="runRfSingleStepUi(\\'route53-dns\\')">1e: DNS</button></span></h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>Domain Mapping</label><select id="rf-domain-enabled" onchange="onRfDomainToggle()"><option value="false">No Custom Domain (Use *.cloudfront.net)</option><option value="true">Map Custom Domain</option></select></div>' +
           '<div class="field"><label>Custom Hostname (e.g. ' + esc('app.' + (rfOrg.baseDomain || 'example.com')) + ')</label><input id="rf-domain" placeholder="' + esc('app.' + (rfOrg.baseDomain || 'example.com')) + '" /></div>' +
@@ -1049,7 +1060,7 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
     '</div>' +
 
     '<div class="grid-2">' +
-      '<div class="card"><h3>3. GitHub Repository, Vite Env & OIDC Role</h3>' +
+      '<div class="card"><h3><span>3. GitHub Repository, Vite Env & OIDC Role</span><button onclick="runRfSingleStepUi(\\'oidc-and-manifest\\')">1f: OIDC+Manifest</button></h3>' +
         '<div class="form-grid">' +
           '<div class="field"><label>GitHub Repo URL or owner/repo</label><input id="rf-gh-repo" /></div>' +
           '<div class="field"><label>GitHub Auth Method</label><select id="rf-gh-mode"><option value="gh"' + (boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use local gh CLI (when authenticated)</option><option value="pat"' + (!boot.ghCliStatus.authenticated ? ' selected' : '') + '>Use GitHub PAT (in-memory only)</option></select></div>' +
@@ -1068,19 +1079,27 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
         '</div>' +
       '</div>' +
 
-      '<div class="card"><h3>4. GitHub Secrets &amp; Variables Preview (Editable Anytime)</h3>' +
+      '<div class="card"><h3><span>4. GitHub Secrets &amp; Variables Preview (Auto-Filled by Step 1 / Editable Anytime)</span><span id="rf-secrets-status" class="badge warn-b">Waiting for Step 1 outputs</span></h3>' +
         '<div class="form-grid">' +
-          '<div class="field"><label>secrets.AWS_ROLE_ARN</label><input id="rf-sec-role" /></div>' +
-          '<div class="field"><label>secrets.AWS_S3_BUCKET</label><input id="rf-sec-bucket" /></div>' +
-          '<div class="field"><label>secrets.CLOUDFRONT_DISTRIBUTION_ID</label><input id="rf-sec-cfid" /></div>' +
+          '<div class="field"><label>secrets.AWS_ROLE_ARN (from 1f)</label><input id="rf-sec-role" oninput="renderRfStepperUi()" /></div>' +
+          '<div class="field"><label>secrets.AWS_S3_BUCKET (from 1a)</label><input id="rf-sec-bucket" oninput="renderRfStepperUi()" /></div>' +
+          '<div class="field"><label>secrets.CLOUDFRONT_DISTRIBUTION_ID (from 1c)</label><input id="rf-sec-cfid" oninput="renderRfStepperUi()" /></div>' +
           '<div class="field"><label>secrets.VITE_API_KEY (if provided)</label><input id="rf-sec-apikey" type="password" /></div>' +
-          '<div class="field"><label>vars.AWS_REGION</label><input id="rf-var-region" value="' + esc(boot.session.region) + '" /></div>' +
+          '<div class="field"><label>vars.AWS_REGION</label><input id="rf-var-region" value="' + esc(boot.session.region) + '" oninput="renderRfStepperUi()" /></div>' +
           '<div class="field"><label>vars.VITE_API_BASE_URL</label><input id="rf-var-apiurl" /></div>' +
         '</div>' +
-        '<div class="row-actions">' +
-          '<button class="primary" onclick="pushRfGitHubSecretsUi(false)">Step 2: Push Secrets &amp; Variables to GitHub</button>' +
-          '<button class="warn" onclick="pushRfGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars &amp; Merge Branch</button>' +
+        '<div class="grid-2" style="margin-top:8px;">' +
+          '<div class="field"><label>Extra GitHub Secrets (optional KEY=VALUE per line)</label><textarea id="rf-extra-secrets" rows="2" placeholder="SENTRY_DSN=..."></textarea></div>' +
+          '<div class="field"><label>Extra GitHub Variables (optional KEY=VALUE per line)</label><textarea id="rf-extra-vars" rows="2" placeholder="VITE_APP_ENV=production"></textarea></div>' +
+        '</div>' +
+        '<div class="row-actions" style="margin-top:8px;">' +
+          '<label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px;"><input type="checkbox" id="rf-unlock-secrets" onchange="renderRfStepperUi()" /> Allow Step 2/3 even if some Step 1 fields are empty</label>' +
+        '</div>' +
+        '<div class="row-actions" style="margin-top:8px;">' +
+          '<button id="btn-rf-step2" class="primary" onclick="pushRfGitHubSecretsUi(false)">Step 2: Push Secrets &amp; Variables to GitHub</button>' +
+          '<button id="btn-rf-step23" class="warn" onclick="pushRfGitHubSecretsUi(true)">Step 2 + 3: Push Secrets/Vars &amp; Merge Branch</button>' +
           '<button onclick="mergeRfGitHubBranchOnlyUi()">Step 3 Only: Merge Branch</button>' +
+          '<button onclick="validateRfDeploymentUi()">Step 4: Validate Live Frontend</button>' +
         '</div>' +
       '</div>' +
     '</div>' +
@@ -1092,6 +1111,7 @@ async function viewReactFrontendGitHub(main, overrideRegion) {
     document.getElementById('rf-region').value = overrideRegion;
     document.getElementById('rf-var-region').value = overrideRegion;
   }
+  renderRfStepperUi();
 }
 
 async function reloadRfRegion() {
@@ -1215,17 +1235,19 @@ async function saveRfTemplateUi() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
-async function provisionRfAwsUi() {
-  try {
-    const s3Mode = document.getElementById('rf-s3-mode').value;
-    const useExistingS3 = s3Mode.startsWith('reuse:');
-    const bucketName = useExistingS3 ? s3Mode.slice(6) : document.getElementById('rf-s3-name').value.trim();
-    const roleChoice = document.getElementById('rf-oidc-role').value;
-    const domainEnabled = document.getElementById('rf-domain-enabled').value === 'true';
-    const certMode = domainEnabled ? document.getElementById('rf-cert-mode').value : 'none';
-    const viteKey = document.getElementById('rf-vite-key').value.trim();
+function collectRfConfigPayload() {
+  const s3Mode = document.getElementById('rf-s3-mode').value;
+  const useExistingS3 = s3Mode.startsWith('reuse:');
+  const bucketName = useExistingS3 ? s3Mode.slice(6) : document.getElementById('rf-s3-name').value.trim();
+  const roleChoice = document.getElementById('rf-oidc-role').value;
+  const domainEnabled = document.getElementById('rf-domain-enabled').value === 'true';
+  const certMode = domainEnabled ? document.getElementById('rf-cert-mode').value : 'none';
+  const viteKey = document.getElementById('rf-vite-key').value.trim();
+  const st = window._rfStepState || {};
 
-    const payload = {
+  return {
+    viteKey,
+    payload: {
       templateId: document.getElementById('rf-preset').value,
       appName: document.getElementById('rf-app').value.trim(),
       environment: document.getElementById('rf-env').value,
@@ -1236,14 +1258,14 @@ async function provisionRfAwsUi() {
         versioning: document.getElementById('rf-s3-ver').value === 'true',
       },
       cloudFront: {
-        existingDistributionId: document.getElementById('rf-cf-existing').value || undefined,
+        existingDistributionId: document.getElementById('rf-cf-existing').value || document.getElementById('rf-sec-cfid').value.trim() || st.distributionId || undefined,
         spaRoutingFallback: document.getElementById('rf-cf-spa').value === 'true',
       },
       domain: {
         enabled: domainEnabled,
         hostname: domainEnabled ? (document.getElementById('rf-domain').value.trim() || undefined) : undefined,
         certificateMode: certMode,
-        existingAcmCertArn: certMode === 'existing-us-east-1' ? (document.getElementById('rf-acm-arn').value || undefined) : undefined,
+        existingAcmCertArn: certMode === 'existing-us-east-1' ? (document.getElementById('rf-acm-arn').value || st.acmCertificateArn || undefined) : undefined,
         route53HostedZoneId: document.getElementById('rf-r53').value || undefined,
       },
       github: {
@@ -1252,10 +1274,150 @@ async function provisionRfAwsUi() {
         targetBranch: document.getElementById('rf-tgt-branch').value,
         viteApiBaseUrl: document.getElementById('rf-vite-url').value.trim() || undefined,
         viteApiKey: viteKey || undefined,
-        existingAwsRoleArn: roleChoice || undefined,
+        existingAwsRoleArn: roleChoice || document.getElementById('rf-sec-role').value.trim() || st.awsRoleArn || undefined,
         createOidcRole: !roleChoice,
       },
-    };
+    },
+  };
+}
+
+function renderRfStepperUi() {
+  const bar = document.getElementById('rf-stepper-bar');
+  if (!bar) return;
+  const steps = (window._rfBoot?.oneByOneSteps) || [
+    { key: 's3', label: '1a. Private S3 Bucket' },
+    { key: 'acm-cert', label: '1b. us-east-1 ACM Cert' },
+    { key: 'cloudfront', label: '1c. CloudFront + OAC' },
+    { key: 's3-policy', label: '1d. S3 OAC Bucket Policy' },
+    { key: 'route53-dns', label: '1e. Route 53 Alias DNS' },
+    { key: 'oidc-and-manifest', label: '1f. GitHub OIDC Role' },
+  ];
+  const st = window._rfStepStatus || {};
+  const requiredFilled = [
+    ['AWS_ROLE_ARN', document.getElementById('rf-sec-role')?.value.trim()],
+    ['AWS_S3_BUCKET', document.getElementById('rf-sec-bucket')?.value.trim()],
+    ['CLOUDFRONT_DISTRIBUTION_ID', document.getElementById('rf-sec-cfid')?.value.trim()],
+    ['AWS_REGION', document.getElementById('rf-var-region')?.value.trim()],
+  ];
+  const missing = requiredFilled.filter(([, v]) => !v).map(([k]) => k);
+  const unlockOverride = Boolean(document.getElementById('rf-unlock-secrets')?.checked);
+  const secretsReady = missing.length === 0;
+
+  bar.innerHTML = steps.map((s) => {
+    const val = st[s.key] || 'pending';
+    return '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="font-size:12px;">' + esc(s.label) + '</strong>' + badge(val === 'done' ? 'succeeded' : val) + '</div>' +
+      '<div class="row-actions" style="margin-top:6px;"><button onclick="runRfSingleStepUi(\\'' + esc(s.key) + '\\')">' + (val === 'done' ? 'Re-run' : 'Run Step') + '</button></div>' +
+    '</div>';
+  }).join('') +
+  '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="font-size:12px;">2. GitHub Secrets</strong>' + badge(st['github-secrets'] === 'done' ? 'succeeded' : (secretsReady ? 'active' : 'pending')) + '</div><div class="row-actions" style="margin-top:6px;"><button onclick="pushRfGitHubSecretsUi(false)">Push Secrets</button></div></div>' +
+  '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="font-size:12px;">3. Merge Branch</strong>' + badge(st['github-merge'] === 'done' ? 'succeeded' : 'pending') + '</div><div class="row-actions" style="margin-top:6px;"><button onclick="mergeRfGitHubBranchOnlyUi()">Merge</button></div></div>' +
+  '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="font-size:12px;">4. Validate Live</strong>' + badge(st['validate'] === 'done' ? 'succeeded' : 'pending') + '</div><div class="row-actions" style="margin-top:6px;"><button onclick="validateRfDeploymentUi()">Validate</button></div></div>';
+
+  const pill = document.getElementById('rf-readiness-pill');
+  if (pill) {
+    pill.className = 'badge ' + (secretsReady ? 'ok' : 'warn-b');
+    pill.textContent = secretsReady ? 'Step 1 Ready for Step 2' : 'Missing: ' + missing.length + ' Step 1 field(s)';
+  }
+  const secStatus = document.getElementById('rf-secrets-status');
+  if (secStatus) {
+    secStatus.className = 'badge ' + (secretsReady ? 'ok' : 'warn-b');
+    secStatus.textContent = secretsReady ? 'All required secrets ready to push' : 'Missing: ' + missing.join(', ');
+  }
+  const b2 = document.getElementById('btn-rf-step2');
+  const b23 = document.getElementById('btn-rf-step23');
+  if (b2) b2.disabled = !secretsReady && !unlockOverride;
+  if (b23) b23.disabled = !secretsReady && !unlockOverride;
+}
+
+async function runRfSingleStepUi(stepKey) {
+  try {
+    const { viteKey, payload } = collectRfConfigPayload();
+    const res = await runWithStepTracking('rf-step-box', (jobId) =>
+      api('/api/react-frontend/provision-step', {
+        method: 'POST',
+        body: JSON.stringify({ jobId, stepKey, config: payload, state: window._rfStepState || {} }),
+      }),
+    );
+    if (res.job) upsertJobSnapshot(res.job);
+    const ns = { ...(window._rfStepState || {}), ...(res.nextState || {}) };
+    window._rfStepState = ns;
+    window._rfStepStatus = { ...(window._rfStepStatus || {}), [stepKey]: 'done' };
+    if (ns.bucketName) document.getElementById('rf-sec-bucket').value = ns.bucketName;
+    if (ns.distributionId) document.getElementById('rf-sec-cfid').value = ns.distributionId;
+    if (ns.awsRoleArn) document.getElementById('rf-sec-role').value = ns.awsRoleArn;
+    if (res.result) {
+      document.getElementById('rf-sec-role').value = res.result.githubSecrets.AWS_ROLE_ARN;
+      document.getElementById('rf-sec-bucket').value = res.result.githubSecrets.AWS_S3_BUCKET;
+      document.getElementById('rf-sec-cfid').value = res.result.githubSecrets.CLOUDFRONT_DISTRIBUTION_ID;
+      document.getElementById('rf-sec-apikey').value = res.result.githubSecrets.VITE_API_KEY || viteKey || '';
+      document.getElementById('rf-var-region').value = res.result.githubVariables.AWS_REGION;
+      document.getElementById('rf-var-apiurl').value = res.result.githubVariables.VITE_API_BASE_URL || '';
+    }
+    renderRfStepperUi();
+    document.getElementById('rf-out').innerHTML = '<div class="card"><h3>Step Complete: ' + esc(stepKey) + '</h3><p>' + esc(res.message || '') + '</p><pre class="codebox">' + esc(JSON.stringify(res.nextState || res.result || res, null, 2)) + '</pre></div>';
+    toast(res.message || ('Step ' + stepKey + ' completed!'), 'success');
+  } catch (e) {
+    window._rfStepStatus = { ...(window._rfStepStatus || {}), [stepKey]: 'failed' };
+    renderRfStepperUi();
+    toast(e.message, 'error');
+  }
+}
+
+async function runNextRfStepUi() {
+  const order = ['s3', 'acm-cert', 'cloudfront', 's3-policy', 'route53-dns', 'oidc-and-manifest'];
+  const st = window._rfStepStatus || {};
+  const nextStep = order.find((k) => st[k] !== 'done');
+  if (nextStep) {
+    await runRfSingleStepUi(nextStep);
+    return;
+  }
+  if (st['github-secrets'] !== 'done') {
+    await pushRfGitHubSecretsUi(false);
+    return;
+  }
+  if (st['github-merge'] !== 'done') {
+    await mergeRfGitHubBranchOnlyUi();
+    return;
+  }
+  await validateRfDeploymentUi();
+}
+
+async function validateRfDeploymentUi() {
+  try {
+    const st = window._rfStepState || {};
+    const domainEnabled = document.getElementById('rf-domain-enabled').value === 'true';
+    const res = await runWithStepTracking('rf-step-box', (jobId) =>
+      api('/api/react-frontend/validate', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          region: document.getElementById('rf-region').value,
+          bucketName: document.getElementById('rf-sec-bucket').value.trim() || document.getElementById('rf-s3-name').value.trim() || undefined,
+          distributionId: document.getElementById('rf-sec-cfid').value.trim() || document.getElementById('rf-cf-existing').value || undefined,
+          domainName: domainEnabled ? (document.getElementById('rf-domain').value.trim() || undefined) : undefined,
+          acmCertificateArn: document.getElementById('rf-acm-arn').value || st.acmCertificateArn || undefined,
+          repoUrlOrSlug: document.getElementById('rf-gh-repo').value.trim() || undefined,
+          token: document.getElementById('rf-gh-token').value || undefined,
+          preferGhCli: document.getElementById('rf-gh-mode').value === 'gh',
+        }),
+      }),
+    );
+    if (res.job) upsertJobSnapshot(res.job);
+    const rep = res.report;
+    window._rfStepStatus = { ...(window._rfStepStatus || {}), validate: rep.ok ? 'done' : 'failed' };
+    renderRfStepperUi();
+    document.getElementById('rf-out').innerHTML =
+      '<div class="card"><h3><span>Step 4: Frontend Validation (' + esc(rep.summary) + ')</span>' + badge(rep.ok ? 'succeeded' : 'failed') + '</h3>' +
+      table(['Check', 'Status', 'Details'], rep.checks.map((c) => [esc(c.label), badge(c.status === 'pass' ? 'succeeded' : c.status === 'fail' ? 'failed' : 'warn'), esc(c.detail)])) +
+      '</div>';
+    toast('Frontend validation: ' + rep.summary, rep.ok ? 'success' : 'warn');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function provisionRfAwsUi() {
+  try {
+    const { viteKey, payload } = collectRfConfigPayload();
 
     toast('Provisioning private S3 bucket, OAC, CloudFront & OIDC role (tracked)...', 'info');
     const res = await runWithStepTracking('rf-step-box', (jobId) =>
@@ -1269,6 +1431,25 @@ async function provisionRfAwsUi() {
     document.getElementById('rf-sec-apikey').value = r.githubSecrets.VITE_API_KEY || viteKey || '';
     document.getElementById('rf-var-region').value = r.githubVariables.AWS_REGION;
     document.getElementById('rf-var-apiurl').value = r.githubVariables.VITE_API_BASE_URL || '';
+
+    window._rfStepState = {
+      bucketName: r.s3BucketName,
+      distributionId: r.cloudFrontDistributionId,
+      cloudFrontDomainName: r.cloudFrontDomainName,
+      acmCertificateArn: r.acmCertificateArn,
+      awsRoleArn: r.awsRoleArn,
+      dnsStatus: r.dnsStatus,
+    };
+    window._rfStepStatus = {
+      ...(window._rfStepStatus || {}),
+      s3: 'done',
+      'acm-cert': 'done',
+      cloudfront: 'done',
+      's3-policy': 'done',
+      'route53-dns': 'done',
+      'oidc-and-manifest': 'done',
+    };
+    renderRfStepperUi();
 
     document.getElementById('rf-out').innerHTML =
       '<div class="card"><h3>Provisioned React Frontend (' + esc(r.appName) + ')</h3><p class="muted">' + esc(r.dnsStatus) + '</p><pre class="codebox">' + esc(JSON.stringify(r, null, 2)) + '</pre></div>';
@@ -1326,16 +1507,23 @@ async function pushRfGitHubSecretsUi(alsoMerge) {
       return;
     }
 
-    const secrets = {
+    const extraSecrets = parseKvLines(document.getElementById('rf-extra-secrets')?.value);
+    const extraVars = parseKvLines(document.getElementById('rf-extra-vars')?.value);
+    const rawSecrets = {
       AWS_ROLE_ARN: document.getElementById('rf-sec-role').value.trim(),
       AWS_S3_BUCKET: document.getElementById('rf-sec-bucket').value.trim(),
       CLOUDFRONT_DISTRIBUTION_ID: document.getElementById('rf-sec-cfid').value.trim(),
+      ...extraSecrets,
     };
     const apiKey = document.getElementById('rf-sec-apikey').value.trim();
-    if (apiKey) secrets.VITE_API_KEY = apiKey;
+    if (apiKey) rawSecrets.VITE_API_KEY = apiKey;
+    const secrets = Object.fromEntries(
+      Object.entries(rawSecrets).filter(([, v]) => String(v || '').trim().length > 0),
+    );
 
     const variables = {
       AWS_REGION: document.getElementById('rf-var-region').value.trim(),
+      ...extraVars,
     };
     const apiUrl = document.getElementById('rf-var-apiurl').value.trim();
     if (apiUrl) variables.VITE_API_BASE_URL = apiUrl;
@@ -1356,6 +1544,12 @@ async function pushRfGitHubSecretsUi(alsoMerge) {
     );
 
     if (res.job) upsertJobSnapshot(res.job);
+    window._rfStepStatus = {
+      ...(window._rfStepStatus || {}),
+      'github-secrets': 'done',
+      ...(res.mergeRes ? { 'github-merge': 'done' } : {}),
+    };
+    renderRfStepperUi();
     document.getElementById('rf-out').innerHTML = '<div class="card"><h3>GitHub Configuration Result (' + esc(res.secretsRes.method) + ')</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
     toast('GitHub secrets & variables updated via ' + res.secretsRes.method + (res.mergeRes ? ' + merged!' : '!'), 'success');
   } catch (e) { toast(e.message, 'error'); }
@@ -1367,21 +1561,28 @@ async function mergeRfGitHubBranchOnlyUi() {
   const tgt = document.getElementById('rf-tgt-branch').value;
   if (!confirm('Merge branch "' + src + '" into "' + tgt + '" on ' + repoUrlOrSlug + '?')) return;
   try {
-    const res = await api('/api/github/merge', {
-      method: 'POST',
-      body: JSON.stringify({
-        repoUrlOrSlug,
-        token: document.getElementById('rf-gh-token').value || undefined,
-        preferGhCli: document.getElementById('rf-gh-mode').value === 'gh',
-        base: tgt,
-        head: src,
+    const res = await runWithStepTracking('rf-step-box', (jobId) =>
+      api('/api/github/merge', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          repoUrlOrSlug,
+          token: document.getElementById('rf-gh-token').value || undefined,
+          preferGhCli: document.getElementById('rf-gh-mode').value === 'gh',
+          base: tgt,
+          head: src,
+        }),
       }),
-    });
+    );
+    window._rfStepStatus = { ...(window._rfStepStatus || {}), 'github-merge': 'done' };
+    renderRfStepperUi();
     toast(res.message, 'success');
   } catch (e) { toast(e.message, 'error'); }
 }
 
 async function viewDeployAndBlueprints(main) {
+  window._bpStageStatus = {};
+  window._bpLastStackName = '';
   const [bpList, vpcsRes, clustersRes, certsRes, zonesRes] = await Promise.all([
     api('/api/blueprints'),
     api('/api/networking/vpcs').catch(() => ({ vpcs: [] })),
@@ -1421,14 +1622,24 @@ async function viewDeployAndBlueprints(main) {
       '<div class="field"><label>Route 53 Zone (optional)</label><select id="bp-zone"><option value="">None / External DNS</option>' + zonesRes.zones.map((z) => '<option value="' + esc(z.Id) + '">' + esc(z.Name) + '</option>').join('') + '</select></div>' +
     '</div>' +
     '<div class="field"><label>Blueprint JSON / Configuration (No plaintext secrets)</label><textarea id="bp-json" rows="16">' + esc(JSON.stringify(defaultBp, null, 2)) + '</textarea></div>' +
-    '<div class="row-actions" style="margin-top:10px;">' +
-      '<button onclick="validateBlueprintUi()">1. Validate + Dependency Graph + Cost Estimate</button>' +
-      '<button onclick="saveBlueprintUi()">Save Blueprint</button>' +
-      '<button class="warn" onclick="previewChangeSetUi()">2. Preview CloudFormation Change Set</button>' +
-      '<button class="primary" onclick="deployBlueprintUi()">3. Execute Deployment Stack</button>' +
-    '</div></div>' +
+    '</div>' +
+    '<div class="card"><h3><span>Guided Stack Deployment Stepper (One-by-One or Direct)</span><span id="bp-stage-pill" class="badge warn-b">Stage 1 Pending</span></h3>' +
+      '<div id="bp-stepper-bar" class="form-grid"></div>' +
+      '<div class="row-actions" style="margin-top:10px;align-items:center;">' +
+        '<label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px;"><input type="checkbox" id="bp-unlock-stages" onchange="renderBpStepperUi()" /> Allow running Stage 2/3 without prior stage</label>' +
+      '</div>' +
+      '<div class="row-actions" style="margin-top:8px;">' +
+        '<button class="primary" onclick="runNextBpStageUi()">Run Next Incomplete Stage (One-by-One)</button>' +
+        '<button onclick="validateBlueprintUi()">1. Validate + Graph + Cost</button>' +
+        '<button id="btn-bp-cs" class="warn" onclick="previewChangeSetUi()">2. Preview Change Set</button>' +
+        '<button id="btn-bp-deploy" class="primary" onclick="deployBlueprintUi()">3. Execute Stack Deploy</button>' +
+        '<button onclick="validateBlueprintStackUi()">4. Validate Live Stack &amp; Drift</button>' +
+        '<button onclick="saveBlueprintUi()">Save Blueprint</button>' +
+      '</div>' +
+    '</div>' +
     '<div id="bp-output"></div>';
 
+  renderBpStepperUi();
   document.getElementById('bp-select').onchange = async (e) => {
     if (!e.target.value) return;
     const loaded = await api('/api/blueprints/' + encodeURIComponent(e.target.value));
@@ -1453,6 +1664,46 @@ function getBlueprintPayload() {
   return { bp, existing };
 }
 
+function renderBpStepperUi() {
+  const bar = document.getElementById('bp-stepper-bar');
+  if (!bar) return;
+  const st = window._bpStageStatus || {};
+  const stages = [
+    { key: 'validate', label: '1. Validate YAML & Cost', fn: 'validateBlueprintUi()' },
+    { key: 'changeset', label: '2. Preview Change Set', fn: 'previewChangeSetUi()' },
+    { key: 'deploy', label: '3. Execute Stack Deploy', fn: 'deployBlueprintUi()' },
+    { key: 'validate-stack', label: '4. Validate Live Stack & Drift', fn: 'validateBlueprintStackUi()' },
+  ];
+  bar.innerHTML = stages.map((s) => {
+    const val = st[s.key] || 'pending';
+    return '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="font-size:12px;">' + esc(s.label) + '</strong>' + badge(val === 'done' ? 'succeeded' : val) + '</div>' +
+      '<div class="row-actions" style="margin-top:6px;"><button onclick="' + s.fn + '">' + (val === 'done' ? 'Re-run' : 'Run Stage') + '</button></div>' +
+    '</div>';
+  }).join('');
+
+  const unlock = Boolean(document.getElementById('bp-unlock-stages')?.checked);
+  const csBtn = document.getElementById('btn-bp-cs');
+  const depBtn = document.getElementById('btn-bp-deploy');
+  if (csBtn) csBtn.disabled = st.validate !== 'done' && !unlock;
+  if (depBtn) depBtn.disabled = st.changeset !== 'done' && !unlock;
+
+  const pill = document.getElementById('bp-stage-pill');
+  if (pill) {
+    const doneCount = stages.filter((s) => st[s.key] === 'done').length;
+    pill.className = 'badge ' + (doneCount === 4 ? 'ok' : 'warn-b');
+    pill.textContent = doneCount + '/4 Stages Completed';
+  }
+}
+
+async function runNextBpStageUi() {
+  const st = window._bpStageStatus || {};
+  if (st.validate !== 'done') return validateBlueprintUi();
+  if (st.changeset !== 'done') return previewChangeSetUi();
+  if (st.deploy !== 'done') return deployBlueprintUi();
+  return validateBlueprintStackUi();
+}
+
 async function validateBlueprintUi() {
   try {
     const { bp, existing } = getBlueprintPayload();
@@ -1460,6 +1711,9 @@ async function validateBlueprintUi() {
       method: 'POST',
       body: JSON.stringify({ blueprint: bp, existing }),
     });
+    window._bpStageStatus = { ...(window._bpStageStatus || {}), validate: 'done' };
+    window._bpLastStackName = bp.application.name + '-' + bp.application.environment + '-stack';
+    renderBpStepperUi();
     document.getElementById('bp-output').innerHTML =
       '<div class="grid-2">' +
         '<div class="card"><h3>Dependency Creation Plan</h3><pre class="codebox">' + esc(res.dependencyPlanText) + '</pre></div>' +
@@ -1471,7 +1725,11 @@ async function validateBlueprintUi() {
       '</div>' +
       '<div class="card"><h3>Generated CloudFormation Template</h3><pre class="codebox">' + esc(JSON.stringify(res.templatePreview, null, 2)) + '</pre></div>';
     toast('Blueprint validated & dependency graph built.', 'success');
-  } catch (e) { toast(e.message, 'error'); }
+  } catch (e) {
+    window._bpStageStatus = { ...(window._bpStageStatus || {}), validate: 'failed' };
+    renderBpStepperUi();
+    toast(e.message, 'error');
+  }
 }
 
 async function saveBlueprintUi() {
@@ -1489,13 +1747,20 @@ async function previewChangeSetUi() {
       method: 'POST',
       body: JSON.stringify({ blueprint: bp, existing }),
     });
+    window._bpStageStatus = { ...(window._bpStageStatus || {}), changeset: 'done' };
+    window._bpLastStackName = res.stackName;
+    renderBpStepperUi();
     document.getElementById('bp-output').innerHTML =
       tableHtml('CloudFormation Change Set Preview: ' + res.stackName + ' (' + res.changeSetType + ')',
         ['Action', 'Logical ID', 'Type', 'Replacement'],
         res.preview.changes.map((c) => [badge(c.action), esc(c.logicalResourceId), esc(c.resourceType), esc(c.replacement)])
       );
     toast('Change Set ' + res.preview.changeSetName + ' created for preview.', 'success');
-  } catch (e) { toast(e.message, 'error'); }
+  } catch (e) {
+    window._bpStageStatus = { ...(window._bpStageStatus || {}), changeset: 'failed' };
+    renderBpStepperUi();
+    toast(e.message, 'error');
+  }
 }
 
 async function deployBlueprintUi() {
@@ -1505,8 +1770,44 @@ async function deployBlueprintUi() {
       method: 'POST',
       body: JSON.stringify({ blueprint: bp, existing }),
     });
-    toast('CloudFormation stack ' + res.stackName + ' executing! Check Update & Reconcile -> Stacks for live events.', 'success');
-  } catch (e) { toast(e.message, 'error'); }
+    window._bpStageStatus = { ...(window._bpStageStatus || {}), deploy: 'done' };
+    window._bpLastStackName = res.stackName;
+    renderBpStepperUi();
+    toast('CloudFormation stack ' + res.stackName + ' executing! Run Stage 4 to validate stack resources & drift.', 'success');
+  } catch (e) {
+    window._bpStageStatus = { ...(window._bpStageStatus || {}), deploy: 'failed' };
+    renderBpStepperUi();
+    toast(e.message, 'error');
+  }
+}
+
+async function validateBlueprintStackUi() {
+  try {
+    const { bp } = getBlueprintPayload();
+    const stackName = window._bpLastStackName || (bp.application.name + '-' + bp.application.environment + '-stack');
+    const [detail, drift] = await Promise.all([
+      api('/api/stacks/' + encodeURIComponent(stackName)),
+      api('/api/stacks/' + encodeURIComponent(stackName) + '/drift', { method: 'POST', body: '{}' }).catch(() => ({ driftStatus: 'UNKNOWN', driftedCount: 0 })),
+    ]);
+    const ok = drift.driftedCount === 0 && !String(detail.stack?.StackStatus || '').includes('FAILED') && !String(detail.stack?.StackStatus || '').includes('ROLLBACK');
+    window._bpStageStatus = { ...(window._bpStageStatus || {}), 'validate-stack': ok ? 'done' : 'failed' };
+    renderBpStepperUi();
+    document.getElementById('bp-output').innerHTML =
+      '<div class="card"><h3><span>Stage 4: Live Stack Validation (' + esc(stackName) + ')</span>' + badge(detail.stack?.StackStatus || 'ACTIVE') + '</h3>' +
+        '<p class="muted">Drift Status: <strong>' + esc(drift.driftStatus) + '</strong> (' + esc(drift.driftedCount) + ' drifted resource(s))</p>' +
+      '</div>' +
+      tableHtml('Stack Resources (' + stackName + ')', ['Logical ID', 'Physical ID', 'Type', 'Status'],
+        detail.resources.map((r) => [esc(r.LogicalResourceId), esc(r.PhysicalResourceId), esc(r.ResourceType), badge(r.ResourceStatus)])
+      ) +
+      tableHtml('Recent Stack Events', ['Time', 'Logical ID', 'Status', 'Reason'],
+        detail.events.slice(0, 15).map((e) => [esc(String(e.Timestamp).slice(0, 19)), esc(e.LogicalResourceId), badge(e.ResourceStatus), esc(e.ResourceStatusReason)])
+      );
+    toast('Validated stack ' + stackName + ' (drift: ' + drift.driftStatus + ')', ok ? 'success' : 'warn');
+  } catch (e) {
+    window._bpStageStatus = { ...(window._bpStageStatus || {}), 'validate-stack': 'failed' };
+    renderBpStepperUi();
+    toast(e.message, 'error');
+  }
 }
 
 async function viewDiscovery(main) {
@@ -1975,15 +2276,41 @@ function ec2TerminateUi(id) {
 }
 
 async function viewRds(main) {
-  const [rdsRes, clusterRes] = await Promise.all([api('/api/rds/instances'), api('/api/ecs/clusters')]);
+  window._rdsStepStatus = {};
+  const [rdsRes, clusterRes, vpcRes, sgRes] = await Promise.all([
+    api('/api/rds/instances'),
+    api('/api/ecs/clusters'),
+    api('/api/networking/vpcs').catch(() => ({ vpcs: [] })),
+    api('/api/security-groups').catch(() => ({ securityGroups: [] })),
+  ]);
   main.innerHTML =
-    '<div class="card"><h3>Connect Existing RDS Database to ECS Fargate (SG + Secrets Manager)</h3>' +
+    '<div class="card"><h3><span>Guided RDS-to-ECS Connector (One-by-One Steps)</span><span id="rds-step-pill" class="badge warn-b">Step 1 Pending</span></h3>' +
+      '<div id="rds-stepper-bar" class="form-grid" style="margin-bottom:10px;"></div>' +
       '<div class="form-grid">' +
         '<div class="field"><label>RDS Identifier</label><select id="conn-rds">' + rdsRes.instances.map((d) => '<option value="' + esc(d.DBInstanceIdentifier) + '">' + esc(d.DBInstanceIdentifier + ' (' + d.Engine + ')') + '</option>').join('') + '</select></div>' +
         '<div class="field"><label>ECS Cluster</label><select id="conn-cluster">' + clusterRes.clusters.map((c) => '<option value="' + esc(c.clusterName) + '">' + esc(c.clusterName) + '</option>').join('') + '</select></div>' +
         '<div class="field"><label>ECS Service Name</label><input id="conn-svc" placeholder="' + esc((state.org?.companySlug || 'acme') + '-api-service') + '" /></div>' +
       '</div>' +
-      '<div class="row-actions"><button onclick="connectRdsEcsUi(false)">Preview Connectivity Plan</button><button class="primary" onclick="connectRdsEcsUi(true)">Apply SG + IAM + Roll Out ECS</button></div>' +
+      '<div class="row-actions" style="margin-top:8px;"><label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px;"><input type="checkbox" id="rds-unlock-step2" onchange="renderRdsStepperUi()" /> Allow Step 2 Apply without Step 1 preview</label></div>' +
+      '<div class="row-actions" style="margin-top:8px;">' +
+        '<button class="primary" onclick="runNextRdsStepUi()">Run Next Step (One-by-One)</button>' +
+        '<button onclick="connectRdsEcsUi(false)">Step 1: Validate VPC, Secret &amp; Plan</button>' +
+        '<button id="btn-rds-apply" class="primary" onclick="connectRdsEcsUi(true)">Step 2: Apply SG + IAM + Roll Out ECS</button>' +
+        '<button onclick="validateRdsEcsUi()">Step 3: Validate ECS Tasks &amp; DB</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card"><h3>Create Private RDS Database (Encrypted + Secrets Manager Default)</h3>' +
+      '<div class="form-grid">' +
+        '<div class="field"><label>DB Identifier</label><input id="rds-new-id" placeholder="app-prod-db" /></div>' +
+        '<div class="field"><label>Engine</label><select id="rds-new-engine"><option value="postgres">PostgreSQL</option><option value="mysql">MySQL</option><option value="mariadb">MariaDB</option></select></div>' +
+        '<div class="field"><label>Instance Class</label><input id="rds-new-class" value="db.t4g.micro" /></div>' +
+        '<div class="field"><label>Storage (GiB, gp3 encrypted)</label><input id="rds-new-gb" type="number" value="20" /></div>' +
+        '<div class="field"><label>Database Name</label><input id="rds-new-dbname" value="appdb" /></div>' +
+        '<div class="field"><label>Master Username</label><input id="rds-new-user" value="appadmin" /></div>' +
+        '<div class="field"><label>VPC (uses >=2 subnets)</label><select id="rds-new-vpc">' + vpcRes.vpcs.map((v) => '<option value="' + esc(v.vpcId) + '">' + esc(v.vpcId + ' (' + (v.name || v.cidrBlock) + ')') + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label>DB Security Group</label><select id="rds-new-sg">' + sgRes.securityGroups.map((g) => '<option value="' + esc(g.GroupId) + '">' + esc(g.GroupId + ' (' + g.GroupName + ')') + '</option>').join('') + '</select></div>' +
+      '</div>' +
+      '<div class="row-actions"><button class="primary" onclick="createPrivateRdsUi()">Create Private Encrypted RDS (Secrets Manager)</button></div>' +
     '</div>' +
     tableHtml('RDS Instances', ['Identifier', 'Engine', 'Class', 'Status', 'Endpoint', 'Deletion Protection', 'Actions'],
       rdsRes.instances.map((d) => [
@@ -1997,6 +2324,78 @@ async function viewRds(main) {
       ])
     ) +
     '<div id="rds-out"></div>';
+  renderRdsStepperUi();
+}
+
+function renderRdsStepperUi() {
+  const bar = document.getElementById('rds-stepper-bar');
+  if (!bar) return;
+  const st = window._rdsStepStatus || {};
+  const steps = [
+    { key: 'plan', label: '1. Validate VPC/Secret/Role', fn: 'connectRdsEcsUi(false)' },
+    { key: 'apply', label: '2. Apply SG + IAM + ECS', fn: 'connectRdsEcsUi(true)' },
+    { key: 'validate', label: '3. Validate ECS Tasks', fn: 'validateRdsEcsUi()' },
+  ];
+  bar.innerHTML = steps.map((s) => {
+    const val = st[s.key] || 'pending';
+    return '<div class="field" style="background:var(--panel-alt);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="font-size:12px;">' + esc(s.label) + '</strong>' + badge(val === 'done' ? 'succeeded' : val) + '</div>' +
+      '<div class="row-actions" style="margin-top:6px;"><button onclick="' + s.fn + '">' + (val === 'done' ? 'Re-run' : 'Run Step') + '</button></div>' +
+    '</div>';
+  }).join('');
+
+  const unlock = Boolean(document.getElementById('rds-unlock-step2')?.checked);
+  const applyBtn = document.getElementById('btn-rds-apply');
+  if (applyBtn) applyBtn.disabled = st.plan !== 'done' && !unlock;
+  const pill = document.getElementById('rds-step-pill');
+  if (pill) {
+    const doneCount = steps.filter((s) => st[s.key] === 'done').length;
+    pill.className = 'badge ' + (doneCount === 3 ? 'ok' : 'warn-b');
+    pill.textContent = doneCount + '/3 Steps Completed';
+  }
+}
+
+async function runNextRdsStepUi() {
+  const st = window._rdsStepStatus || {};
+  if (st.plan !== 'done') return connectRdsEcsUi(false);
+  if (st.apply !== 'done') return connectRdsEcsUi(true);
+  return validateRdsEcsUi();
+}
+
+async function createPrivateRdsUi() {
+  try {
+    const vpcId = document.getElementById('rds-new-vpc').value;
+    const topo = await api('/api/networking/vpcs/' + encodeURIComponent(vpcId));
+    const subnetIds = (topo.subnets || []).map((s) => s.subnetId).slice(0, 3);
+    if (subnetIds.length < 2) {
+      toast('Selected VPC needs at least 2 subnets across AZs for an RDS DB Subnet Group.', 'error');
+      return;
+    }
+    const identifier = document.getElementById('rds-new-id').value.trim();
+    const res = await api('/api/rds/instances', {
+      method: 'POST',
+      body: JSON.stringify({
+        identifier,
+        engine: document.getElementById('rds-new-engine').value,
+        environment: 'production',
+        instanceClass: document.getElementById('rds-new-class').value.trim(),
+        storageType: 'gp3',
+        allocatedStorageGb: Number(document.getElementById('rds-new-gb').value),
+        databaseName: document.getElementById('rds-new-dbname').value.trim(),
+        masterUsername: document.getElementById('rds-new-user').value.trim(),
+        credentialMode: 'rds-managed-secret',
+        multiAz: false,
+        subnetIds,
+        securityGroupIds: [document.getElementById('rds-new-sg').value],
+        publiclyAccessible: false,
+        storageEncrypted: true,
+        backupRetentionPeriod: 7,
+        deletionProtection: true,
+      }),
+    });
+    toast('Private encrypted RDS ' + identifier + ' provisioning started!', 'success');
+    document.getElementById('rds-out').innerHTML = '<div class="card"><h3>Created Private RDS Instance</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 async function connectRdsEcsUi(execute) {
@@ -2010,9 +2409,44 @@ async function connectRdsEcsUi(execute) {
         execute,
       }),
     });
-    document.getElementById('rds-out').innerHTML = '<div class="card"><h3>RDS + ECS Plan</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
-    toast(execute ? 'RDS connected to ECS service.' : 'Connection plan previewed.', 'success');
-  } catch (e) { toast(e.message, 'error'); }
+    window._rdsStepStatus = { ...(window._rdsStepStatus || {}), [execute ? 'apply' : 'plan']: 'done' };
+    renderRdsStepperUi();
+    document.getElementById('rds-out').innerHTML = '<div class="card"><h3>RDS + ECS ' + (execute ? 'Applied' : 'Plan') + '</h3><pre class="codebox">' + esc(JSON.stringify(res, null, 2)) + '</pre></div>';
+    toast(execute ? 'RDS connected to ECS service.' : 'Connection plan validated cleanly.', 'success');
+  } catch (e) {
+    window._rdsStepStatus = { ...(window._rdsStepStatus || {}), [execute ? 'apply' : 'plan']: 'failed' };
+    renderRdsStepperUi();
+    toast(e.message, 'error');
+  }
+}
+
+async function validateRdsEcsUi() {
+  try {
+    const rdsId = document.getElementById('conn-rds').value;
+    const cluster = document.getElementById('conn-cluster').value;
+    const svcName = document.getElementById('conn-svc').value.trim();
+    const [rdsInfo, tasksRes] = await Promise.all([
+      api('/api/rds/instances/' + encodeURIComponent(rdsId)),
+      cluster && svcName
+        ? api('/api/ecs/tasks?cluster=' + encodeURIComponent(cluster) + '&service=' + encodeURIComponent(svcName)).catch(() => ({ running: [], stopped: [] }))
+        : Promise.resolve({ running: [], stopped: [] }),
+    ]);
+    const runningCount = (tasksRes.running || []).length;
+    const dbStatus = rdsInfo.instance?.DBInstanceStatus || 'unknown';
+    const ok = dbStatus === 'available' && (!svcName || runningCount > 0);
+    window._rdsStepStatus = { ...(window._rdsStepStatus || {}), validate: ok ? 'done' : 'failed' };
+    renderRdsStepperUi();
+    document.getElementById('rds-out').innerHTML =
+      '<div class="card"><h3><span>Step 3: RDS &amp; ECS Connectivity Validation</span>' + badge(ok ? 'succeeded' : 'warn') + '</h3>' +
+        '<p class="muted">RDS ' + esc(rdsId) + ': <strong>' + esc(dbStatus) + '</strong> (' + esc(rdsInfo.instance?.Endpoint?.Address || '-') + ') | Running ECS Tasks: <strong>' + runningCount + '</strong></p>' +
+        '<pre class="codebox">' + esc(JSON.stringify({ rdsStatus: dbStatus, endpoint: rdsInfo.instance?.Endpoint, runningTasks: tasksRes.running, recentlyStopped: tasksRes.stopped }, null, 2)) + '</pre>' +
+      '</div>';
+    toast('RDS & ECS validation completed.', ok ? 'success' : 'warn');
+  } catch (e) {
+    window._rdsStepStatus = { ...(window._rdsStepStatus || {}), validate: 'failed' };
+    renderRdsStepperUi();
+    toast(e.message, 'error');
+  }
 }
 
 async function rdsActionUi(id, action) {

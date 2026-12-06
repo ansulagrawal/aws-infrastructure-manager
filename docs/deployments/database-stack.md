@@ -76,10 +76,10 @@ Before changing a single AWS resource, `RdsEcsConnector` verifies every prerequi
 | --- | --- | --- |
 | `/api/rds/instances` | `GET` | List all RDS DB instances & status/endpoint/SG/VPC metadata |
 | `/api/rds/engines` | `GET` | List supported database engines and defaults |
-| `/api/rds/instances` | `POST` | Create a new private encrypted RDS instance |
+| `/api/rds/instances` | `POST` | Create a new private encrypted RDS instance (`Create Private Encrypted RDS` form in UI) |
 | `/api/rds/instances/<id>/lifecycle` | `POST` | Start, stop, reboot, or create snapshot |
 | `/api/rds/instances/<id>` | `DELETE` | Delete DB (enforces `deletionProtection` & final snapshot options) |
-| `/api/rds/connect-ecs` | `POST` | Run `RdsEcsConnector` validation + SG/IAM/ECS task definition wiring |
+| `/api/rds/connect-ecs` | `POST` | Guided 3-step RDS-to-ECS Wizard (`1. Validate VPC/Secret/Role` -> `2. Apply SG + IAM + ECS` -> `3. Validate ECS Tasks` via `GET /api/ecs/tasks`) |
 
 ---
 

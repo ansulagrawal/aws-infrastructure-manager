@@ -113,9 +113,11 @@ Every page includes the toggleable bottom **Live Server Logs & Step Progress** d
 | `POST /api/bluegreen/provision-step` | Execute a single one-by-one Blue/Green step (`inspect-alb`, `ecr`, `sg-and-iam`, `ec2`, `target-groups`, `alb-rule-and-dns`, `oidc-and-manifest`) |
 | `POST /api/bluegreen/validate` | Run live deployment validation across EC2/SSM status, Blue/Green Target Group health, ALB host rule, GitHub reachability, and HTTPS `/health` probe |
 | `POST /api/bluegreen/reconfigure` | Update ALB rule, priority, or Blue/Green Target Group weights later |
-| `GET /api/react-frontend/bootstrap` | Load S3 buckets, CloudFront distributions, `us-east-1` ACM certs, Route 53 zones, GitHub & presets |
+| `GET /api/react-frontend/bootstrap` | Load S3 buckets, CloudFront distributions, `us-east-1` ACM certs, Route 53 zones, one-by-one step list, GitHub & presets |
 | `POST /api/react-frontend/templates` | Save reusable `.frontend.yaml` preset |
-| `POST /api/react-frontend/provision` | Execute 6-step `ReactFrontendOrchestrator` |
+| `POST /api/react-frontend/provision` | Execute full 6-step `ReactFrontendOrchestrator` |
+| `POST /api/react-frontend/provision-step` | Execute a single one-by-one React Frontend step (`s3`, `acm-cert`, `cloudfront`, `s3-policy`, `route53-dns`, `oidc-and-manifest`) |
+| `POST /api/react-frontend/validate` | Run live frontend validation across private S3 OAC policy, CloudFront status, `us-east-1` ACM cert, GitHub reachability, and HTTPS availability |
 | `POST /api/react-frontend/update-distribution` | Attach custom domain, swap `us-east-1` ACM cert, toggle SPA fallback, or upsert Route 53 Alias |
 | `GET /api/github/status` | Check local `gh` CLI login & authentication state |
 | `POST /api/github/branches` | List remote branches of `<owner>/<repo>` |

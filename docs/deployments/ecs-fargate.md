@@ -166,7 +166,11 @@ Fargate CPU/Memory combinations are validated against AWS's exact Fargate matrix
 4. Monitor real-time stack events (`DeploymentMonitor`).
 
 ### Web Control Plane (`bun run dashboard`)
-- **Deploy & Blueprints** tab (`POST /api/blueprints/validate`, `POST /api/blueprints/<name>/change-set`, `POST /api/blueprints/<name>/deploy`)
+- **Deploy & Blueprints** tab with **4-stage One-by-One Guided Stepper**:
+  1. `1. Validate YAML & Cost` (`POST /api/blueprints/validate`)
+  2. `2. Preview Change Set` (`POST /api/blueprints/<name>/preview-changeset`, gated on Stage 1 unless unlocked)
+  3. `3. Execute Stack Deploy` (`POST /api/blueprints/<name>/deploy`, gated on Stage 2 unless unlocked)
+  4. `4. Validate Live Stack & Drift` (`GET /api/stacks/<name>` + `POST /api/stacks/<name>/drift`)
 - **Update & Reconcile** tab (`POST /api/change-plan`, `POST /api/deployments/reconcile`)
 - **ECS Fargate & ECR** tab:
   - Inspect running & stopped ECS tasks (`GET /api/ecs/tasks`) including container `exitCode` and `stoppedReason` for crash debugging

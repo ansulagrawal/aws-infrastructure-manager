@@ -27,12 +27,25 @@ function createMockClients(opts?: { existingBucketPolicy?: Record<string, unknow
         return { LocationConstraint: 'ap-south-1' };
       }
       if (name === 'GetBucketPolicyCommand') {
+        if (putBucketPolicyDoc) {
+          return { Policy: JSON.stringify(putBucketPolicyDoc) };
+        }
         if (opts?.existingBucketPolicy) {
           return { Policy: JSON.stringify(opts.existingBucketPolicy) };
         }
         const err = new Error('NoSuchBucketPolicy');
         err.name = 'NoSuchBucketPolicy';
         throw err;
+      }
+      if (name === 'GetPublicAccessBlockCommand') {
+        return {
+          PublicAccessBlockConfiguration: {
+            BlockPublicAcls: true,
+            IgnorePublicAcls: true,
+            BlockPublicPolicy: true,
+            RestrictPublicBuckets: true,
+          },
+        };
       }
       if (name === 'PutBucketPolicyCommand') {
         putBucketPolicyDoc = JSON.parse(String(cmd.input['Policy']));
@@ -68,6 +81,15 @@ function createMockClients(opts?: { existingBucketPolicy?: Record<string, unknow
       if (name === 'CreateDistributionCommand') {
         createDistributionConfig = cmd.input['DistributionConfig'] as Record<string, unknown>;
         return { Distribution: { Id: 'E12345CF', DomainName: 'd111111abcdef8.cloudfront.net' } };
+      }
+      if (name === 'GetDistributionCommand') {
+        return {
+          Distribution: {
+            Id: 'E12345CF',
+            DomainName: 'd111111abcdef8.cloudfront.net',
+            Status: 'Deployed',
+          },
+        };
       }
       return {};
     }),
@@ -424,5 +446,90 @@ describe('React S3 + CloudFront + Optional Domain/ACM + PHP/Python Presets', () 
     const clientJs = renderDashboardClientScript();
     expect(() => new Function(clientJs)).not.toThrow();
     expect(clientJs).toContain('viewReactFrontendGitHub');
+    expect(clientJs).toContain('runRfSingleStepUi');
+    expect(clientJs).toContain('runNextRfStepUi');
+    expect(clientJs).toContain('validateRfDeploymentUi');
+    expect(clientJs).toContain('runNextBpStageUi');
+    expect(clientJs).toContain('validateBlueprintStackUi');
+    expect(clientJs).toContain('runNextRdsStepUi');
+    expect(clientJs).toContain('validateRdsEcsUi');
+    expect(clientJs).toContain('createPrivateRdsUi');
+  });
+
+  it('supports one-by-one React Frontend steps with dependency guard and live validation', async () => {
+    const cfg = new ConfigManager(tempDir);
+    cfg.ensureInitialized();
+    const state = {
+      accountId: '123456789012',
+      arn: 'arn:aws:iam::123456789012:user/admin',
+      userId: 'AIDA123',
+      region: 'ap-south-1',
+      authMethod: 'named-profile' as const,
+      credentials: async () => ({ accessKeyId: 'a', secretAccessKey: 'b' }),
+    };
+    const session = { requireActive: () => state } as unknown as AwsSession;
+    const mocks = createMockClients();
+    const clients = new AwsClientFactory(session, {
+      s3: mocks.mockS3 as never,
+      cloudFront: mocks.mockCf as never,
+      acm: mocks.mockAcm as never,
+      route53: mocks.mockR53 as never,
+      iam: mocks.mockIam as never,
+    });
+    const orch = new ReactFrontendOrchestrator(clients, cfg);
+    const baseCfg = {
+      templateId: 'react-frontend-no-domain',
+      appName: 'web-step-app',
+      environment: 'production' as const,
+      region: 'ap-south-1',
+      accountId: '123456789012',
+      s3: { bucketName: 'web-step-bucket', useExisting: false, versioning: true },
+      cloudFront: { spaRoutingFallback: true },
+      domain: { enabled: false, certificateMode: 'none' as const },
+      github: {
+        repoUrlOrSlug: 'acme-corp/acme-web-app',
+        sourceBranch: 'setup',
+        targetBranch: 'main',
+        viteApiBaseUrl: 'https://api.example.com',
+        createOidcRole: true,
+      },
+    };
+
+    // Guard: S3 OAC policy refuses cleanly before CloudFront distribution ID exists
+    await expect(orch.provisionStep('s3-policy', baseCfg, {})).rejects.toThrow(/Step 1c/);
+
+    const r1 = await orch.provisionStep('s3', baseCfg, {});
+    expect(r1.nextState.bucketName).toBe('web-step-bucket');
+
+    const r2 = await orch.provisionStep('acm-cert', baseCfg, r1.nextState);
+    expect(r2.nextState.acmCertificateArn).toBeUndefined();
+
+    const r3 = await orch.provisionStep('cloudfront', baseCfg, r2.nextState);
+    expect(r3.nextState.distributionId).toBe('E12345CF');
+
+    const r4 = await orch.provisionStep('s3-policy', baseCfg, r3.nextState);
+    expect(r4.nextState.s3PolicyApplied).toBe(true);
+
+    const r5 = await orch.provisionStep('route53-dns', baseCfg, r4.nextState);
+    expect(r5.nextState.dnsStatus).toContain('d111111abcdef8.cloudfront.net');
+
+    const r6 = await orch.provisionStep('oidc-and-manifest', baseCfg, r5.nextState);
+    expect(r6.result?.githubSecrets.CLOUDFRONT_DISTRIBUTION_ID).toBe('E12345CF');
+    expect(r6.result?.githubSecrets.AWS_ROLE_ARN).toContain(
+      'web-step-app-production-github-fe-role',
+    );
+
+    const report = await orch.validateDeployment({
+      region: 'ap-south-1',
+      bucketName: 'web-step-bucket',
+      distributionId: 'E12345CF',
+      fetchImpl: vi.fn(
+        async () => new Response('<html></html>', { status: 200 }),
+      ) as unknown as typeof fetch,
+    });
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.id === 's3-bucket')?.status).toBe('pass');
+    expect(report.checks.find((c) => c.id === 'cloudfront')?.status).toBe('pass');
+    expect(report.checks.find((c) => c.id === 'http-probe')?.status).toBe('pass');
   });
 });

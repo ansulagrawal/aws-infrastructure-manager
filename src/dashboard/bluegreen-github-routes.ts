@@ -14,8 +14,11 @@ import {
 } from '../deployments/bluegreen-ec2/bluegreen-ec2-orchestrator.js';
 import {
   getBuiltinReactFrontendPresets,
+  REACT_FRONTEND_ONE_BY_ONE_STEPS,
   REACT_FRONTEND_PROVISION_STEPS,
   ReactFrontendOrchestrator,
+  type ReactFrontendStepKey,
+  type ReactFrontendStepState,
   type ReactFrontendTemplateConfig,
 } from '../deployments/react-frontend/react-s3-cloudfront-orchestrator.js';
 import { GitHubIntegrationClient, parseGitHubRepoInput } from '../integrations/github-client.js';
@@ -639,6 +642,7 @@ export async function handleBlueGreenAndGitHubRoutes(
       presets: getBuiltinReactFrontendPresets(organization),
       savedTemplates: loadSavedTemplates(ctx.configManager.rootDir, '.frontend.yaml'),
       regions: COMMON_AWS_REGIONS.map((r) => r.code),
+      oneByOneSteps: REACT_FRONTEND_ONE_BY_ONE_STEPS,
       s3Buckets: s3Buckets.map((b) => ({
         name: b.name,
         region: b.region ?? active.region,
@@ -716,6 +720,128 @@ export async function handleBlueGreenAndGitHubRoutes(
         jobId: tracker.jobId,
         job: tracker.getSnapshot(),
         result,
+      });
+    } catch (error) {
+      tracker.failJob(error);
+      throw error;
+    }
+  }
+
+  // 10a. Execute a single one-by-one React Frontend step (s3 | acm-cert | cloudfront | s3-policy | route53-dns | oidc-and-manifest)
+  if (method === 'POST' && path === '/api/react-frontend/provision-step') {
+    const body = parseJsonBody<{
+      jobId?: string;
+      stepKey: ReactFrontendStepKey;
+      config: ReactFrontendTemplateConfig;
+      state?: ReactFrontendStepState;
+    }>(bodyText);
+
+    const stepMeta = REACT_FRONTEND_ONE_BY_ONE_STEPS.find((s) => s.key === body.stepKey);
+    const tracker = ctx.logger.jobs.createTracker({
+      jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
+      title: `React Step [${stepMeta?.label ?? body.stepKey}]: ${body.config.appName}`,
+      category: 'react-frontend',
+      stepNames: [stepMeta?.label ?? body.stepKey],
+    });
+    const orchestrator = new ReactFrontendOrchestrator(ctx.clients, ctx.configManager);
+    try {
+      const stepOut = await runLoggedApiOperation({
+        ctx,
+        operation: `ProvisionReactFrontendStep_${body.stepKey}`,
+        resourceType: 's3',
+        resourceId: body.config.s3?.bucketName ?? body.config.appName,
+        changesSummary: {
+          stepKey: body.stepKey,
+          appName: body.config.appName,
+          region: body.config.region,
+          s3BucketName: body.config.s3?.bucketName,
+        },
+        fn: () =>
+          orchestrator.provisionStep(
+            body.stepKey,
+            { ...body.config, accountId: active.accountId },
+            body.state ?? {},
+            tracker,
+          ),
+      });
+      return jsonResponse(200, {
+        ok: true,
+        jobId: tracker.jobId,
+        job: tracker.getSnapshot(),
+        ...stepOut,
+      });
+    } catch (error) {
+      tracker.failJob(error);
+      throw error;
+    }
+  }
+
+  // 10b. Validate live React Frontend S3 OAC Policy, CloudFront, ACM, GitHub & HTTPS
+  if (method === 'POST' && path === '/api/react-frontend/validate') {
+    const body = parseJsonBody<{
+      jobId?: string;
+      region?: string;
+      bucketName?: string;
+      distributionId?: string;
+      domainName?: string;
+      acmCertificateArn?: string;
+      repoUrlOrSlug?: string;
+      token?: string;
+      preferGhCli?: boolean;
+    }>(bodyText);
+
+    const tracker = ctx.logger.jobs.createTracker({
+      jobId: body.jobId ?? url.searchParams.get('jobId') ?? undefined,
+      title: `Validate React Frontend: ${body.domainName || body.bucketName || 'app'}`,
+      category: 'react-frontend',
+      stepNames: [
+        'Validate Private S3 Bucket & OAC Policy',
+        'Validate CloudFront Distribution & OAC',
+        ...(body.acmCertificateArn ? ['Validate us-east-1 ACM Certificate'] : []),
+        'Probe Frontend URL Availability',
+      ],
+    });
+    const orchestrator = new ReactFrontendOrchestrator(ctx.clients, ctx.configManager);
+    try {
+      const report = await orchestrator.validateDeployment(
+        {
+          region: body.region ?? active.region,
+          bucketName: body.bucketName,
+          distributionId: body.distributionId,
+          domainName: body.domainName,
+          acmCertificateArn: body.acmCertificateArn,
+        },
+        tracker,
+      );
+      if (body.repoUrlOrSlug) {
+        try {
+          const parsed = parseGitHubRepoInput(body.repoUrlOrSlug);
+          const branches = await ghClient.listBranches(
+            parsed.owner,
+            parsed.repo,
+            body.token,
+            body.preferGhCli ?? true,
+          );
+          report.checks.push({
+            id: 'github-repo',
+            label: 'GitHub Repository Reachable',
+            status: branches.length > 0 ? 'pass' : 'warn',
+            detail: `${parsed.owner}/${parsed.repo}: ${branches.length} branch(es) accessible (${branches.join(', ')})`,
+          });
+        } catch (err) {
+          report.checks.push({
+            id: 'github-repo',
+            label: 'GitHub Repository Reachable',
+            status: 'warn',
+            detail: `GitHub repo check skipped/failed: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
+      return jsonResponse(200, {
+        ok: true,
+        jobId: tracker.jobId,
+        job: tracker.getSnapshot(),
+        report,
       });
     } catch (error) {
       tracker.failJob(error);
