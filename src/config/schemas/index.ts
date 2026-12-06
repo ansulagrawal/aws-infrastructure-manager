@@ -37,6 +37,15 @@ export const settingsSchema = z.object({
       certificateMode: z.enum(['none', 'existing-us-east-1', 'request-us-east-1']).default('none'),
     })
     .default({}),
+  organization: z
+    .object({
+      companyName: z.string().optional(),
+      companySlug: z.string().optional(),
+      githubOrg: z.string().optional(),
+      baseDomain: z.string().optional(),
+      sharedAlbName: z.string().optional(),
+    })
+    .optional(),
 });
 
 export type AppSettings = z.infer<typeof settingsSchema>;
