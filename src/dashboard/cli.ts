@@ -35,19 +35,21 @@ async function main(): Promise<void> {
   configManager.ensureInitialized();
   const settings = configManager.loadSettings();
   const session = new AwsSession();
-  session.regionManager.setRegion(flags.region ?? settings.defaultRegion);
+  const targetRegion =
+    flags.region ??
+    process.env['AWS_REGION'] ??
+    process.env['AWS_DEFAULT_REGION'] ??
+    settings.defaultRegion;
+  session.regionManager.setRegion(targetRegion);
 
   if (!noAuth) {
-    const profile = flags.profile ?? settings.defaultProfile;
+    const profile = flags.profile ?? process.env['AWS_PROFILE'] ?? settings.defaultProfile;
     try {
       const resolution = profile
-        ? await session.credentialsManager.createProfileProvider(
-            profile,
-            flags.region ?? settings.defaultRegion,
-          )
-        : session.credentialsManager.createDefaultProvider(flags.region ?? settings.defaultRegion);
+        ? await session.credentialsManager.createProfileProvider(profile, targetRegion)
+        : session.credentialsManager.createDefaultProvider(targetRegion);
       await session.activate(resolution, {
-        region: flags.region ?? resolution.inferredRegion ?? settings.defaultRegion,
+        region: flags.region ?? resolution.inferredRegion ?? targetRegion,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
