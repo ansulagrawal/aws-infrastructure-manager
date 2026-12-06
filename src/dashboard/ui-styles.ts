@@ -64,6 +64,7 @@ aside.sidebar {
 .nav-btn {
   width: 100%;
   text-align: left;
+  text-decoration: none;
   background: transparent;
   border: 1px solid transparent;
   color: var(--text);

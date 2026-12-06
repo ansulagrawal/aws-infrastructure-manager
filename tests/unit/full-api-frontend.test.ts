@@ -201,10 +201,36 @@ describe('Full-Fledged Local Backend API & Frontend SPA', () => {
     expect(untrack.statusCode).toBe(200);
   });
 
-  it('validates generated SPA JavaScript syntax and blocks cross-origin mutating requests', async () => {
-    expect(() => new Function(renderDashboardClientScript())).not.toThrow();
+  it('validates generated SPA JavaScript syntax, serves page-level routes, and blocks cross-origin mutating requests', async () => {
+    const clientJs = renderDashboardClientScript();
+    expect(() => new Function(clientJs)).not.toThrow();
+    expect(clientJs).toContain('resolvePageFromLocation');
+    expect(clientJs).toContain('history.pushState');
+    expect(clientJs).toContain('popstate');
 
     const { handle } = setupTestHandler();
+
+    // Direct navigation & refresh on page-level routes serve the SPA HTML shell
+    for (const routePath of [
+      '/',
+      '/overview',
+      '/bluegreen-github',
+      '/bluegreen-github?preset=php-bluegreen&region=ap-south-1',
+      '/react-frontend/',
+      '/deploy',
+      '/rds',
+      '/alb-dns',
+      '/history-settings',
+    ]) {
+      const pageRes = await handle('GET', routePath);
+      expect(pageRes.statusCode).toBe(200);
+      expect(pageRes.contentType).toContain('text/html');
+      expect(pageRes.body).toContain('/assets/app.js');
+    }
+
+    const notFound = await handle('GET', '/nonexistent-page');
+    expect(notFound.statusCode).toBe(404);
+
     const csrfBlocked = await handle(
       'POST',
       '/api/region',

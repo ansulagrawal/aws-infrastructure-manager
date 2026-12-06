@@ -26,34 +26,37 @@ Or launch from inside the CLI: choose **View Running Infrastructure Dashboard** 
 
 ---
 
-## 2. Web UI Navigation (All 16 Views)
+## 2. Web UI Navigation & Direct URL Routing (All 16 Views)
 
-Defined in `NAV_ITEMS` ([src/dashboard/ui-app.ts](../src/dashboard/ui-app.ts)):
+Every view defined in `NAV_ITEMS` ([src/dashboard/ui-app.ts](../src/dashboard/ui-app.ts)) has its own **HTML5 History URL path** (`history.pushState` + browser Back/Forward `popstate` + direct refresh/bookmark support in `server.ts`):
+
+- **Direct URLs**: Open any view directly in the browser (e.g., `http://127.0.0.1:4310/bluegreen-github`, `/react-frontend`, `/deploy`, `/rds`, `/alb-dns`, `/server-logs`, `/history-settings`).
+- **Optional Deep-Link Query Parameters**: On `/bluegreen-github` and `/react-frontend`, pass `?preset=<presetId>&region=<awsRegion>` (for example `http://127.0.0.1:4310/bluegreen-github?preset=php-bluegreen&region=ap-south-1`) to jump straight to that preset/region on load.
 
 ### Group 1: Monitor & Deploy
 
-1. **`overview` — Live Overview**: Account/region summary cards (running EC2s, ECS clusters/services/tasks, Lambda functions, RDS DBs, ALBs, CloudFront distributions, SQS/SNS, S3 buckets, VPCs, CloudFormation stacks) plus unauthenticated startup profile/credential login.
-2. **`server-logs` — Server Logs & Jobs**: Live log stream filterable by level/search (`GET /api/server-logs`, SSE `/api/logs/stream`), live step progress bars (`[STEP k/total DONE|FAILED]`), and recent job history (`GET /api/jobs`).
-3. **`bluegreen-github` — Blue/Green EC2 + GitHub**: End-to-end form backed by `GET /api/bluegreen/bootstrap`, provisioning `.NET`, `PHP`, or `Python` Blue/Green EC2 + ECR + Shared ALB stacks, anytime ALB rule reconfiguration, GitHub secrets/variables upload, and branch merges.
-4. **`react-frontend` — React S3 + CloudFront + GH**: Private S3 + CloudFront OAC + SPA 403/404 fallback + 3 `us-east-1` ACM cert modes + GitHub OIDC & secrets/variables push + anytime CloudFront domain/cert updates.
-5. **`deploy` — Deploy & Blueprints**: Upload/validate YAML blueprints, inspect CloudFormation Change Sets, inspect cost estimates, and execute or preview stack deployments.
-6. **`discovery` — Discovery & Import**: Discover unmanaged AWS resources + dependency relationships and import existing resources into local manifests.
-7. **`reconcile` — Update & Reconcile**: Inspect live drift and plan updates against local deployment manifests.
-8. **`delete` — Safe Deletion Center**: Preview `DeletionSafetyEngine` reports (shared dependencies, stateful RDS/S3 warnings, `RetainResources`) and delete stacks/deployments with typed confirmation.
+1. **`/` or `/overview` (`overview`) — Live Overview**: Account/region summary cards (running EC2s, ECS clusters/services/tasks, Lambda functions, RDS DBs, ALBs, CloudFront distributions, SQS/SNS, S3 buckets, VPCs, CloudFormation stacks) plus unauthenticated startup profile/credential login.
+2. **`/server-logs` (`server-logs`) — Server Logs & Jobs**: Live log stream filterable by level/search (`GET /api/server-logs`, SSE `/api/logs/stream`), live step progress bars (`[STEP k/total DONE|FAILED]`), and recent job history (`GET /api/jobs`).
+3. **`/bluegreen-github` (`bluegreen-github`) — Blue/Green EC2 + GitHub**: End-to-end guided stepper & form backed by `GET /api/bluegreen/bootstrap`, provisioning `.NET`, `PHP`, or `Python` Blue/Green EC2 + ECR + Shared ALB stacks (either one-by-one `1a..1g` or all at once), anytime ALB rule reconfiguration, GitHub secrets/variables upload, branch merges, and live validation.
+4. **`/react-frontend` (`react-frontend`) — React S3 + CloudFront + GH**: Private S3 + CloudFront OAC + SPA 403/404 fallback + 3 `us-east-1` ACM cert modes (one-by-one `1a..1f` or all at once) + GitHub OIDC & secrets/variables push + CloudFront domain/cert updates + live frontend validation.
+5. **`/deploy` (`deploy`) — Deploy & Blueprints**: Upload/validate YAML blueprints, preview CloudFormation Change Sets, inspect cost estimates, execute stack deployments stage-by-stage, and validate live stack drift.
+6. **`/discovery` (`discovery`) — Discovery & Import**: Discover unmanaged AWS resources + dependency relationships and import existing resources into local manifests.
+7. **`/reconcile` (`reconcile`) — Update & Reconcile**: Inspect live drift and plan updates against local deployment manifests.
+8. **`/delete` (`delete`) — Safe Deletion Center**: Preview `DeletionSafetyEngine` reports (shared dependencies, stateful RDS/S3 warnings, `RetainResources`) and delete stacks/deployments with typed confirmation.
 
 ### Group 2: Core Infrastructure
 
-9. **`s3-iam` — S3 & IAM Policies**: Create/inspect/update/delete S3 buckets, generate least-privilege S3 policies (bucket or identity policy), inspect IAM roles/users/groups, and preview non-destructive policy merges.
-10. **`networking` — VPC & Security Groups**: Create preset VPCs (`simple`, `cost-optimized`, `highly-available`), create subnets, inspect AZs, and create/update/delete Security Groups + least-privilege presets (`alb`, `ecs-app`, `ec2-app`, `rds`).
-11. **`ec2` — EC2 Instances**: Discover AL2023/Ubuntu AMIs, manage SSH KeyPairs (SSM recommended), launch instances (IMDSv2 + encrypted gp3 EBS), and run start/stop/reboot/terminate lifecycle operations.
-12. **`rds` — RDS & ECS Wiring**: Create/inspect private RDS DBs, trigger start/stop/reboot/snapshot lifecycle actions, and wire an existing RDS DB to an existing ECS Fargate service via `RdsEcsConnector`.
-13. **`containers` — ECS Fargate & ECR**: Create ECS clusters, scale/update services, configure Target Tracking auto scaling, debug running & stopped tasks (exit codes & `stoppedReason`), stop runaway tasks, and manage ECR repos & images.
-14. **`alb-dns` — ALB, Domains & SSL**: Create/inspect ALBs, HTTP/HTTPS listeners, host/path listener rules, Target Groups & target health, request DNS-validated ACM certificates, manage Route 53 zones, and upsert Alias records.
+9. **`/s3-iam` (`s3-iam`) — S3 & IAM Policies**: Create/inspect/update/delete S3 buckets, generate least-privilege S3 policies (bucket or identity policy), inspect IAM roles/users/groups, and preview non-destructive policy merges.
+10. **`/networking` (`networking`) — VPC & Security Groups**: Create preset VPCs (`simple`, `cost-optimized`, `highly-available`), create subnets, inspect AZs, and create/update/delete Security Groups + least-privilege presets (`alb`, `ecs-app`, `ec2-app`, `rds`).
+11. **`/ec2` (`ec2`) — EC2 Instances**: Discover AL2023/Ubuntu AMIs, manage SSH KeyPairs (SSM recommended), launch instances (IMDSv2 + encrypted gp3 EBS), and run start/stop/reboot/terminate lifecycle operations.
+12. **`/rds` (`rds`) — RDS & ECS Wiring**: Create/inspect private encrypted RDS DBs, trigger start/stop/reboot/snapshot lifecycle actions, and wire an existing RDS DB to an existing ECS Fargate service step-by-step via `RdsEcsConnector`.
+13. **`/containers` (`containers`) — ECS Fargate & ECR**: Create ECS clusters, scale/update services, configure Target Tracking auto scaling, debug running & stopped tasks (exit codes & `stoppedReason`), stop runaway tasks, and manage ECR repos & images.
+14. **`/alb-dns` (`alb-dns`) — ALB, Domains & SSL**: Create/inspect ALBs, HTTP/HTTPS listeners, host/path listener rules, Target Groups & target health, request DNS-validated ACM certificates, manage Route 53 zones, and upsert Alias records.
 
 ### Group 3: Serverless & Ops
 
-15. **`serverless` — Lambda, Logs, Secrets, SQS, CDN**: Invoke Lambda functions / inspect config (redacted env vars), read CloudWatch Log events & set retention, create/reveal Secrets Manager secrets and SSM parameters, create/send/purge SQS queues & SNS topics/subscriptions, and invalidate CloudFront distributions (`/*`).
-16. **`history-settings` — History & Settings**: View local audit logs (`GET /api/history`), switch AWS profiles/regions or supply temporary credentials, edit runtime `logLevel` / `consoleLogging` / organization overrides / `blueGreenDefaults` / `reactFrontendDefaults`, and update safe resource defaults.
+15. **`/serverless` (`serverless`) — Lambda, Logs, Secrets, SQS, CDN**: Invoke Lambda functions / inspect config (redacted env vars), read CloudWatch Log events & set retention, create/reveal Secrets Manager secrets and SSM parameters, create/send/purge SQS queues & SNS topics/subscriptions, and invalidate CloudFront distributions (`/*`).
+16. **`/history-settings` (`history-settings`) — History & Settings**: View local audit logs (`GET /api/history`), switch AWS profiles/regions or supply temporary credentials, edit runtime `logLevel` / `consoleLogging` / organization overrides / `blueGreenDefaults` / `reactFrontendDefaults`, and update safe resource defaults.
 
 ---
 

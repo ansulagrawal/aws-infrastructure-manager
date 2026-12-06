@@ -83,8 +83,29 @@ export function createDashboardRouteHandler(deps: DashboardHandlerDeps) {
     }
 
     try {
-      // Static Frontend Assets
-      if (method === 'GET' && url.pathname === '/') {
+      // Static Frontend Assets & Page-Level SPA Routing
+      const spaRoutes = new Set([
+        '/',
+        '/overview',
+        '/server-logs',
+        '/bluegreen-github',
+        '/react-frontend',
+        '/deploy',
+        '/discovery',
+        '/reconcile',
+        '/delete',
+        '/s3-iam',
+        '/networking',
+        '/ec2',
+        '/rds',
+        '/containers',
+        '/alb-dns',
+        '/serverless',
+        '/history-settings',
+      ]);
+      const normalizedPath =
+        url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
+      if (method === 'GET' && spaRoutes.has(normalizedPath)) {
         return { statusCode: 200, contentType: 'text/html; charset=utf-8', body: html };
       }
       if (method === 'GET' && url.pathname === '/assets/styles.css') {

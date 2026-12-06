@@ -100,7 +100,8 @@ function renderSidebar() {
     '<div class="brand-box"><h1>AWS INFRA MANAGER</h1><p>Local Full-Stack Control Plane</p></div>' +
     NAV_ITEMS.map((item) => {
       if (item.group) return '<div class="nav-group">' + esc(item.group) + '</div>';
-      return '<button class="nav-btn ' + (state.page === item.id ? 'active' : '') + '" onclick="goPage(\\'' + item.id + '\\')">' + esc(item.label) + '</button>';
+      const href = item.id === 'overview' ? '/' : '/' + item.id;
+      return '<a class="nav-btn ' + (state.page === item.id ? 'active' : '') + '" href="' + esc(href) + '" data-page="' + esc(item.id) + '" onclick="event.preventDefault(); goPage(\\'' + item.id + '\\')">' + esc(item.label) + '</a>';
     }).join('');
 }
 
@@ -126,22 +127,74 @@ async function loadOverview() {
   sel.innerHTML = regData.regions.map((r) => '<option value="' + esc(r.code) + '"' + (r.code === s.region ? ' selected' : '') + '>' + esc(r.code) + '</option>').join('');
 }
 
-async function goPage(pageId) {
-  state.page = pageId;
-  renderSidebar();
-  await renderPage();
+function getValidPageIds() {
+  return NAV_ITEMS.filter((i) => i.id).map((i) => i.id);
 }
 
-async function renderPage() {
+function resolvePageFromLocation() {
+  const valid = new Set(getValidPageIds());
+  const rawPath = (window.location.pathname || '/').split('/').filter(Boolean)[0] || '';
+  if (rawPath && valid.has(rawPath)) return rawPath;
+  const hashId = (window.location.hash || '').slice(1).split('/').filter(Boolean)[0] || '';
+  if (hashId && valid.has(hashId)) return hashId;
+  const qPage = new URLSearchParams(window.location.search || '').get('page');
+  if (qPage && valid.has(qPage)) return qPage;
+  return 'overview';
+}
+
+async function goPage(pageId, opts = {}) {
+  const valid = new Set(getValidPageIds());
+  const targetPage = valid.has(pageId) ? pageId : 'overview';
+  state.page = targetPage;
+
+  const navMeta = NAV_ITEMS.find((i) => i.id === targetPage);
+  document.title = 'AWS Infrastructure Manager — ' + (navMeta ? navMeta.label : targetPage);
+
+  if (!opts.skipPush && window.history && typeof window.history.pushState === 'function') {
+    const basePath = targetPage === 'overview' ? '/' : '/' + targetPage;
+    const nextUrl = opts.search ? basePath + opts.search : basePath;
+    if (window.location.pathname + window.location.search !== nextUrl) {
+      window.history.pushState({ page: targetPage }, '', nextUrl);
+    }
+  }
+
+  renderSidebar();
+  await renderPage(opts);
+}
+
+async function renderPage(opts = {}) {
   const main = document.getElementById('main-view');
   main.innerHTML = '<div class="card"><span class="muted">Loading ' + esc(state.page) + '...</span></div>';
   try {
     if (!state.overview) await loadOverview();
+    const urlParams = opts.initialParams || new URLSearchParams(window.location.search || '');
+    const qRegion = urlParams.get('region') || undefined;
+    const qPreset = urlParams.get('preset') || undefined;
     switch (state.page) {
       case 'overview': return await viewOverview(main);
       case 'server-logs': return await viewServerLogsAndJobs(main);
-      case 'bluegreen-github': return await viewBlueGreenGitHub(main);
-      case 'react-frontend': return await viewReactFrontendGitHub(main);
+      case 'bluegreen-github': {
+        await viewBlueGreenGitHub(main, qRegion);
+        if (qPreset && document.getElementById('bg-preset')) {
+          const sel = document.getElementById('bg-preset');
+          if (Array.from(sel.options).some((o) => o.value === qPreset)) {
+            sel.value = qPreset;
+            applyBgPreset();
+          }
+        }
+        return;
+      }
+      case 'react-frontend': {
+        await viewReactFrontendGitHub(main, qRegion);
+        if (qPreset && document.getElementById('rf-preset')) {
+          const sel = document.getElementById('rf-preset');
+          if (Array.from(sel.options).some((o) => o.value === qPreset)) {
+            sel.value = qPreset;
+            applyRfPreset();
+          }
+        }
+        return;
+      }
       case 'deploy': return await viewDeployAndBlueprints(main);
       case 'discovery': return await viewDiscovery(main);
       case 'reconcile': return await viewReconcile(main);
@@ -298,7 +351,7 @@ async function viewBlueGreenGitHub(main, overrideRegion) {
 
     '<div class="grid-2">' +
       '<div class="card"><h3><span>1. Shared ALB, Listener &amp; Route 53</span><button onclick="runBgSingleStepUi(\\'inspect-alb\\')">Run 1a: Inspect ALB</button></h3>' +
-        (!boot.albs.length ? '<div style="margin-bottom:8px;"><span class="badge warn-b">No ALBs found in region</span> <button onclick="switchPage(\\'alb-dns\\')">Create ALB First</button></div>' : '') +
+        (!boot.albs.length ? '<div style="margin-bottom:8px;"><span class="badge warn-b">No ALBs found in region</span> <button onclick="goPage(\\'alb-dns\\')">Create ALB First</button></div>' : '') +
         '<div class="form-grid">' +
           '<div class="field"><label>Shared ALB (e.g. ' + esc(bgOrg.sharedAlbName || 'shared-app-lb') + ')</label><select id="bg-alb" onchange="onBgAlbChange()">' +
             (boot.albs.length ? boot.albs.map((a) => '<option value="' + esc(a.arn) + '">' + esc(a.name + ' (' + a.vpcId + ')') + '</option>').join('') : '<option value="">No ALBs found in region</option>') +
@@ -3044,7 +3097,13 @@ window.addEventListener('DOMContentLoaded', () => {
       toast(err.message, 'error');
     }
   });
-  goPage('overview');
+  window.addEventListener('popstate', () => {
+    goPage(resolvePageFromLocation(), { skipPush: true });
+  });
+  goPage(resolvePageFromLocation(), {
+    skipPush: true,
+    initialParams: new URLSearchParams(window.location.search || ''),
+  });
 });
 `;
 }
